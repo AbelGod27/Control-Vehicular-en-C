@@ -73,11 +73,11 @@ probar, hacer commit en git y marcarla aquí cambiando `[ ]` por `[x]`.
 ## FASE 6 – INTERFAZ CON NCURSES (cliente)
 
 - [ ] **6.1** Programa mínimo de ncurses: initscr, imprimir, getch, endwin, colores.
-- [ ] **6.2** Programa mínimo RESPONSIVO: mostrar el tamaño actual (LINES x COLS) centrado en pantalla y redibujarlo cuando getch regrese KEY_RESIZE (al agrandar o achicar la ventana).
+- [x] **6.2** Programa mínimo RESPONSIVO: mostrar el tamaño actual (LINES x COLS) centrado en pantalla y redibujarlo cuando getch regrese KEY_RESIZE (al agrandar o achicar la ventana).
 - [ ] **6.3** Funciones de diseño reutilizables que calculen posiciones con LINES y COLS: encabezado de ancho completo, texto centrado, barra de ayuda siempre en la penúltima línea, área de mensajes siempre arriba de la barra de ayuda.
-- [ ] **6.4** Tamaño mínimo (por ejemplo 80x24): si la ventana es más pequeña, mostrar solo "Agranda la ventana de la terminal" y esperar a que la agranden.
-- [ ] **6.5** Función de menú con flechas, ENTER y ESC, centrada, que se redibuje sola con KEY_RESIZE sin perder la opción elegida.
-- [ ] **6.6** Función para leer texto (con borrar) y para leer contraseña mostrando asteriscos; el texto escrito se conserva si se cambia el tamaño de la ventana mientras se escribe.
+- [x] **6.4** Tamaño mínimo (por ejemplo 80x24): si la ventana es más pequeña, mostrar solo "Agranda la ventana de la terminal" y esperar a que la agranden.
+- [x] **6.5** Función de menú con flechas, ENTER y ESC, centrada, que se redibuje sola con KEY_RESIZE sin perder la opción elegida.
+- [x] **6.6** Función para leer texto (con borrar) y para leer contraseña mostrando asteriscos; el texto escrito se conserva si se cambia el tamaño de la ventana mientras se escribe.
 - [ ] **6.7** Función de formulario de varios campos que se acomode al espacio disponible y mensaje de resultado (verde correcto / rojo error).
 - [ ] **6.8** Tablas responsivas (propietarios, vehículos, historial): el ancho de las columnas depende de COLS, los textos largos se recortan con "...", y si hay más filas que espacio se puede desplazar con flechas / RePág / AvPág, mostrando "filas X–Y de Z".
 - [ ] **6.9** Pantallas: bienvenida, inicio de sesión, panel según rol, todas usando las funciones anteriores.
@@ -96,7 +96,7 @@ probar, hacer commit en git y marcarla aquí cambiando `[ ]` por `[x]`.
 
 ## FASE 8 – PRUEBAS Y ENTREGA
 
-- [ ] **8.1** Probar con 2 o 3 clientes al mismo tiempo.
+- [x] **8.1** Probar con 2 o 3 clientes al mismo tiempo.
 - [ ] **8.2** Probar casos de error: datos inválidos, servidor apagado, cliente cerrado de golpe, archivos vacíos.
 - [ ] **8.2b** Probar la interfaz en distintos tamaños: ventana pequeña, normal, pantalla completa y cambiando el tamaño en medio de un menú, un formulario y una tabla.
 - [ ] **8.3** Compilar desde cero con make clean && make: cero advertencias.

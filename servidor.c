@@ -129,6 +129,7 @@ static int  completar_y_revisar_placa(Vehiculo *v, const Vehiculo lista[], int t
 /* 9. Entradas y salidas */
 static void registrar_movimiento(void);
 static void lista_movimientos(void);
+static void lista_dentro(void);
 
 /* 10. Cuentas de usuario */
 static void crear_usuario(void);
@@ -181,8 +182,11 @@ int main(void)
         fprintf(stderr, "No se pudo iniciar la memoria compartida. ¿Ya hay otro servidor abierto?\n");
         return 1;
     }
-    signal(SIGINT, detener);
-    signal(SIGTERM, detener);
+    signal(SIGINT, detener);    /* Ctrl+C */
+    signal(SIGTERM, detener);   /* kill */
+    signal(SIGHUP, detener);    /* Se cerró la ventana de la terminal */
+    signal(SIGPIPE, SIG_IGN);   /* Si la salida ya no existe, printf falla sin matar al servidor
+                                 * y así alcanza a borrar la memoria compartida */
 
     /* Datos de versiones anteriores (.dat binarios) -> archivos de texto */
     int usuarios_convertidos = 0;
@@ -423,6 +427,8 @@ static void ejecutar_operacion(pid_t pid_cliente)
 {
     int operacion = memoria->operacion;
     const char *motivo = motivo_para_negar(operacion);
+    char usuario_al_pedir[TAM_USUARIO];   /* Para la bitácora: al cerrar sesión ya no hay usuario */
+    snprintf(usuario_al_pedir, sizeof(usuario_al_pedir), "%s", sesion.usuario);
 
     if (motivo != NULL) {
         memset(memoria->contrasena_nueva, 0, sizeof(memoria->contrasena_nueva));
@@ -441,6 +447,7 @@ static void ejecutar_operacion(pid_t pid_cliente)
         case MODIFICAR_VEHICULO:      modificar_vehiculo(); break;
         case REGISTRAR_MOVIMIENTO:    registrar_movimiento(); break;
         case LISTA_MOVIMIENTOS:       lista_movimientos(); break;
+        case LISTA_DENTRO:            lista_dentro(); break;
         case CREAR_USUARIO:           crear_usuario(); break;
         case LISTA_USUARIOS:          lista_usuarios(); break;
         case ACTUALIZAR_MI_PERFIL:    actualizar_mi_perfil(); break;
@@ -458,9 +465,10 @@ static void ejecutar_operacion(pid_t pid_cliente)
         cerrar_sesiones_invalidas();
 
     /* Mostrar en pantalla y guardar en bitácora quién hizo qué */
+    const char *quien = sesion.usuario[0] ? sesion.usuario : usuario_al_pedir;
     char linea[TAM_MENSAJE + 96];
     snprintf(linea, sizeof(linea), "PID %ld | usuario=%s | operación %d | %s",
-             (long)pid_cliente, sesion.usuario[0] ? sesion.usuario : "-", operacion,
+             (long)pid_cliente, quien[0] ? quien : "-", operacion,
              memoria->mensaje[0] ? memoria->mensaje : "OK");
     for (char *c = linea; *c != '\0'; c++)
         if (*c == '\n') *c = ' ';   /* Los errores vienen en varias líneas */
@@ -560,6 +568,7 @@ static int operacion_solo_lectura(int operacion)
     case LISTA_VEHICULOS:
     case LISTA_USUARIOS:
     case LISTA_MOVIMIENTOS:
+    case LISTA_DENTRO:
     case VALIDAR_PROPIETARIO:
     case CONSULTAR_TOKEN:
         return 1;
@@ -590,7 +599,12 @@ static void iniciar_sesion(void)
     if (total < 0) {
         responder(0, "No se pudo leer el archivo de usuarios");
     } else if (!clave_correcta) {
-        responder(0, "Usuario o contraseña incorrectos");
+        /* Mensaje común a propósito: no revela si la cuenta existe */
+        responder(0, "No coinciden la boleta (o usuario) y la contraseña.\n"
+                     "Revisa:\n"
+                     "- Usuarios entran con su boleta / No. de empleado / INE; administradores, con su nombre de usuario.\n"
+                     "- La contraseña distingue mayúsculas y minúsculas (revisa Bloq Mayús).\n"
+                     "- Si aún no tienes cuenta, elige \"Crear cuenta\".");
     } else if (strncmp(lista[i].clave_hash, "LEGACY:", 7) == 0 &&
                (generar_hash_clave(memoria->contrasena, lista[i].clave_hash) != 0 ||
                 reemplazar_usuario(lista[i].nombre, &lista[i]) != 0)) {
@@ -912,7 +926,6 @@ static void registrar_movimiento(void)
 {
     Movimiento m = memoria->movimiento;
     Vehiculo vehiculos[MAX_REGISTROS];
-    Movimiento historial[MAX_REGISTROS];
     terminar_texto(m.placa, sizeof(m.placa));
 
     if (m.tipo != MOVIMIENTO_ENTRADA && m.tipo != MOVIMIENTO_SALIDA) {
@@ -941,33 +954,32 @@ static void registrar_movimiento(void)
     }
     if (!encontrado) { responder(0, "No existe un vehículo con esa placa o ID"); return; }
 
-    /* 2) Revisar si el vehículo está dentro (su último movimiento fue entrada) */
-    int total = leer_movimientos(historial);
-    if (total < 0) { responder(0, "No se pudo leer el historial de movimientos"); return; }
-    if (total >= MAX_REGISTROS) { responder(0, "El historial alcanzó su capacidad máxima"); return; }
-    int ultimo = -1;   /* Último movimiento de este vehículo */
-    for (int i = total - 1; i >= 0 && ultimo < 0; i--)
-        if (historial[i].id_vehiculo == m.id_vehiculo) ultimo = i;
-    int esta_dentro = ultimo >= 0 && historial[ultimo].tipo == MOVIMIENTO_ENTRADA;
+    /* 2) Revisar si el vehículo está dentro (su último movimiento fue entrada).
+     *    Se busca en TODO el historial: no tiene límite de registros. */
+    Movimiento anterior;
+    int id_mayor = 0;
+    int tiene_anterior = ultimo_movimiento_de_vehiculo(m.id_vehiculo, &anterior, &id_mayor);
+    if (tiene_anterior < 0) { responder(0, "No se pudo leer el historial de movimientos"); return; }
+    int esta_dentro = tiene_anterior && anterior.tipo == MOVIMIENTO_ENTRADA;
     if (m.tipo == MOVIMIENTO_ENTRADA && esta_dentro) {
         char texto[TAM_MENSAJE];
         snprintf(texto, sizeof(texto), "El vehículo %s ya está dentro: entró el %s y no tiene salida registrada.",
-                 m.placa, historial[ultimo].fecha);
+                 m.placa, anterior.fecha);
         responder(0, texto);
         return;
     }
     if (m.tipo == MOVIMIENTO_SALIDA && !esta_dentro) {
         char texto[TAM_MENSAJE];
-        if (ultimo < 0)
+        if (!tiene_anterior)
             snprintf(texto, sizeof(texto), "El vehículo %s no está dentro: nunca ha registrado una entrada.", m.placa);
         else
-            snprintf(texto, sizeof(texto), "El vehículo %s no está dentro: su última salida fue el %s.", m.placa, historial[ultimo].fecha);
+            snprintf(texto, sizeof(texto), "El vehículo %s no está dentro: su última salida fue el %s.", m.placa, anterior.fecha);
         responder(0, texto);
         return;
     }
 
     /* 3) Completar fecha y usuario, y guardar */
-    m.id = total + 1;
+    m.id = id_mayor + 1;
     time_t ahora = time(NULL);
     struct tm fecha;
     localtime_r(&ahora, &fecha);
@@ -981,15 +993,40 @@ static void registrar_movimiento(void)
     responder(1, texto);
 }
 
+/* Los movimientos más recientes (hasta MAX_REGISTROS), de las placas que
+ * contienen movimiento.placa si viene escrita. Si hay más, el mensaje dice
+ * cuántos se muestran de cuántos. */
 static void lista_movimientos(void)
 {
-    memoria->total = leer_movimientos(memoria->movimientos);
+    char filtro[sizeof(memoria->movimiento.placa)];
+    int coincidencias = 0;
+    terminar_texto(memoria->movimiento.placa, sizeof(memoria->movimiento.placa));
+    snprintf(filtro, sizeof(filtro), "%s", memoria->movimiento.placa);
+    memoria->total = leer_ultimos_movimientos(memoria->movimientos, filtro, &coincidencias);
     if (memoria->total < 0) {
         memoria->total = 0;
         responder(0, "No se pudo leer el historial de movimientos");
         return;
     }
     /* Vehículos y dueños, para mostrar el tipo y el dueño de cada movimiento */
+    if (!llenar_datos_de_apoyo(1)) { responder(0, "No se pudieron leer los vehículos o propietarios"); return; }
+    char texto[TAM_MENSAJE] = "";
+    if (coincidencias > memoria->total)
+        snprintf(texto, sizeof(texto), "%d más recientes de %d", memoria->total, coincidencias);
+    responder(1, texto);
+}
+
+/* Vehículos que siguen dentro: la entrada de cada uno, buscada en todo el historial. */
+static void lista_dentro(void)
+{
+    Vehiculo vehiculos[MAX_REGISTROS];
+    int num_vehiculos = leer_vehiculos(vehiculos);
+    memoria->total = num_vehiculos < 0 ? -1 : leer_vehiculos_dentro(vehiculos, num_vehiculos, memoria->movimientos);
+    if (memoria->total < 0) {
+        memoria->total = 0;
+        responder(0, "No se pudo leer el historial de movimientos o los vehículos");
+        return;
+    }
     if (!llenar_datos_de_apoyo(1)) { responder(0, "No se pudieron leer los vehículos o propietarios"); return; }
     responder(1, "");
 }

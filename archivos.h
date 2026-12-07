@@ -42,7 +42,18 @@ int eliminar_usuario(const char *nombre);
 int guardar_todos_los_usuarios(const Usuario lista[], int total);   /* Reescribe el archivo completo */
 
 /* Movimientos (entradas y salidas) */
-int leer_movimientos(Movimiento lista[]);
+/* El historial no tiene límite; a la memoria compartida solo van MAX_REGISTROS. */
+/* Los últimos MAX_REGISTROS movimientos cuya placa contiene "filtro" (vacío =
+ * todos), del más viejo al más nuevo. En *coincidencias queda cuántos hay en
+ * todo el archivo. Devuelve cuántos dejó en lista, o -1 si hubo error. */
+int leer_ultimos_movimientos(Movimiento lista[], const char *filtro, int *coincidencias);
+/* Busca en todo el archivo el último movimiento del vehículo. En *id_mayor
+ * deja el id más alto (el siguiente movimiento usa id_mayor + 1).
+ * Devuelve 1 si lo encontró, 0 si nunca se ha movido, -1 si hubo error. */
+int ultimo_movimiento_de_vehiculo(int id_vehiculo, Movimiento *ultimo, int *id_mayor);
+/* De los vehículos dados, los que siguen dentro (su último movimiento es una
+ * entrada): deja esa entrada en "dentro", ordenadas por hora. Devuelve cuántos. */
+int leer_vehiculos_dentro(const Vehiculo vehiculos[], int num_vehiculos, Movimiento dentro[]);
 int guardar_movimiento(const Movimiento *m);
 
 /* Versiones anteriores guardaban los datos en .dat binarios. Si existe un .dat

@@ -38,6 +38,10 @@ En Ubuntu (o WSL):
 sudo apt install build-essential libncurses-dev libcrypt-dev
 ```
 
+El cliente necesita una terminal de por lo menos **80 x 24**. Si es más chica muestra
+"La ventana es muy pequeña" hasta que la agranden. Se puede cambiar el tamaño de la
+ventana en cualquier momento: la pantalla se redibuja sin perder lo escrito.
+
 ## Cómo compilar y ejecutar
 
 Se compila con `make`, sin advertencias (`-Wall -Wextra -Wpedantic -Werror -std=c11`):

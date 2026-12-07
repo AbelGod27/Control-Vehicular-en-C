@@ -402,3 +402,101 @@ Corrige estos 3 datos:
 - **Ver cuentas** muestra el ID del propietario (columna *ID PROP.*) además de su nombre.
 - Se partieron en dos renglones dos textos que no cabían en 80 columnas.
 
+
+---
+
+## 14. Prueba con varios clientes a la vez
+
+Se probó con 3 clientes reales abiertos al mismo tiempo (dos `admin` y un usuario):
+
+- **Choque de movimientos:** los dos administradores registraron la entrada o salida del
+  mismo vehículo en el mismo instante, 10 veces seguidas. En cada vuelta solo uno lo logró y
+  el otro recibió el motivo (*"ya está dentro: entró el …"*). El archivo quedó con 10 líneas
+  que alternan entrada y salida, sin duplicados.
+- **Cuenta eliminada con sesión abierta:** el usuario regresa a la bienvenida con el aviso.
+- **Cliente cerrado de golpe** (`kill -9`): el servidor lo detecta en unos 2 segundos, borra
+  su memoria y sus semáforos, y otro cliente puede entrar.
+- **Ctrl+C al servidor con clientes conectados:** los desconecta, escribe "Servidor
+  terminado.", no deja nada en `/dev/shm` y los clientes avisan que se perdió la conexión.
+
+Arreglos que salieron de la prueba:
+
+- El aviso *"Se cerró tu sesión"* decía en el pie *"ENTER: corregir / intentar de nuevo"*;
+  ahora dice *"Presiona ENTER para continuar"* (`mostrar_aviso`).
+- Si el servidor se caía mientras se veía una tabla, el cliente no avisaba hasta presionar
+  una tecla, y luego salía sin mostrar el aviso. Ahora la tabla vigila al servidor y, si
+  ninguna pantalla mostró *"Se perdió la conexión"*, se muestra antes de salir.
+- La bitácora registraba los cierres de sesión como `usuario=-`; ahora dice quién la cerró.
+
+---
+
+## 15. Cambio de tamaño de la ventana y tamaño mínimo
+
+- **Tamaño mínimo 80 x 24:** si la terminal es más chica (al abrir el cliente o al achicarla
+  después), solo se muestra *"La ventana es muy pequeña. Agrándala a por lo menos 80 x 24
+  (ahora: 70 x 20)"* hasta que la agranden. Mientras tanto se sigue revisando si el servidor
+  sigue vivo y si la sesión se cerró, para avisar al regresar.
+- **Redibujar al cambiar el tamaño (`KEY_RESIZE`):** se atiende en un solo lugar,
+  `leer_tecla`. Antes de esperar cada tecla guarda una copia de la pantalla; si la ventana
+  cambia, restaura lo de arriba (título, datos mostrados, campos ya escritos), redibuja la
+  barra al ancho nuevo, y la función que esperaba la tecla redibuja su parte de abajo en el
+  nuevo lugar.
+  - Menús, formularios y tablas se redibujan completos; lo escrito no se pierde.
+  - Las tablas vuelven a medir sus columnas con el ancho nuevo y conservan la fila donde iban.
+  - Las preguntas Sí/No, los mensajes (incluida la lista de errores) y el pie se acomodan
+    siempre abajo, sin borrar lo que hay arriba.
+- Se probó en el cliente real a 70x20, 80x24, 90x24, 100x30, 110x32 y 140x30: menú, inicio
+  de sesión a medio escribir, tabla, *Eliminar propietario* con su confirmación, elegir
+  tipo de vehículo, formulario y lista de errores.
+
+---
+
+## 16. Mensajes al fallar el inicio de sesión
+
+- **Boleta o contraseña equivocada:** el mensaje sigue sin decir cuál de las dos está mal
+  (así nadie puede averiguar qué boletas tienen cuenta), pero ahora explica qué revisar:
+  qué escribir en "Boleta o usuario", que la contraseña distingue mayúsculas (Bloq Mayús) y
+  que, si no tiene cuenta, elija *Crear cuenta*. El mensaje es igual exista o no la cuenta.
+- **Errores de formato** (campo vacío, espacios o caracteres que ninguna cuenta puede tener,
+  boleta de menos de 3 caracteres): el cliente los señala exactos antes de preguntar al
+  servidor (`error_en_inicio_sesion` en `comun.c`), con la lista de todos los campos mal.
+- La prueba automática tiene 78 casos.
+
+---
+
+## 17. Cerrar la ventana también limpia
+
+- El servidor ahora atiende **SIGHUP** (la señal que llega al cerrar la ventana de la
+  terminal con la X) igual que Ctrl+C: avisa a los clientes y borra la memoria compartida y
+  los semáforos. Antes quedaban restos en `/dev/shm`.
+- Servidor y cliente ignoran **SIGPIPE**: si su salida ya no existe (ventana cerrada o
+  `./servidor | tee archivo` interrumpido), `printf` falla sin matar al programa y así
+  alcanza a limpiar.
+- El cliente también atiende SIGHUP y SIGTERM: se desconecta y borra su memoria.
+- Probado cerrando de golpe la ventana de un cliente, la del servidor (con otro cliente
+  conectado, que avisó "Se perdió la conexión") y con `| tee`: `/dev/shm` quedó vacío.
+
+---
+
+## 18. El historial ya no se llena a los 200 movimientos
+
+Antes, al llegar a 200 entradas y salidas el servidor respondía *"El historial alcanzó su
+capacidad máxima"* y ya no dejaba registrar; con más de 200 líneas, `movimientos.txt` ni
+siquiera se podía leer. Ahora el archivo crece sin límite y solo se limita lo que viaja por
+la memoria compartida:
+
+- **Registrar entrada o salida:** el último movimiento del vehículo se busca en todo el
+  archivo (`ultimo_movimiento_de_vehiculo`), así se detecta una doble entrada aunque haya
+  sido hace miles de movimientos. El ID nuevo es el mayor + 1.
+- **Ver historial:** el servidor manda los 200 más recientes; si hay más, el título dice
+  *"(200 más recientes de 254)"*. El filtro por placa ahora lo aplica el servidor sobre
+  todo el archivo (`leer_ultimos_movimientos`), así encuentra movimientos antiguos.
+- **Vehículos dentro ahora:** nueva operación `LISTA_DENTRO`; el servidor revisa todo el
+  historial y manda la entrada de cada vehículo que sigue dentro (`leer_vehiculos_dentro`).
+- `archivos.c` lee los archivos con `recorrer_archivo`, que entrega registro por registro
+  sin límite de líneas; `leer_archivo` (propietarios, vehículos, cuentas) lo usa con el
+  límite de 200 de siempre.
+- La prueba automática registra 253 movimientos y revisa todo lo anterior (85 casos).
+
+Propietarios, vehículos y cuentas siguen con un máximo de 200 cada uno: al llegar, el
+servidor lo avisa y no deja agregar más.

@@ -60,6 +60,7 @@
 #define CONSULTAR_TOKEN         20   /* Admin: ver qué cuenta pendiente tiene ese token */
 #define VALIDAR_CUENTA          21   /* Admin: activar o rechazar esa cuenta */
 #define ELIMINAR_PROPIETARIO    22   /* Admin: borra al propietario, su cuenta y sus vehículos */
+#define LISTA_DENTRO            23   /* Admin: vehículos que siguen dentro (su entrada) */
 
 /* Valores de "aprobar" en VALIDAR_CUENTA */
 #define RECHAZAR_SOLO_CUENTA    0    /* Se borra la cuenta; los datos se quedan */
@@ -110,7 +111,9 @@ typedef struct {
     int aprobar;                          /* VALIDAR_CUENTA: APROBAR_CUENTA, RECHAZAR_... */
     Usuario usuarios[MAX_REGISTROS];      /* Respuesta de LISTA_USUARIOS */
     Movimiento movimiento;
-    Movimiento movimientos[MAX_REGISTROS];/* Respuesta de LISTA_MOVIMIENTOS */
+    Movimiento movimientos[MAX_REGISTROS];/* Respuesta de LISTA_MOVIMIENTOS (los más recientes;
+                                             filtra por movimiento.placa si no está vacía)
+                                             y de LISTA_DENTRO */
 
     /* --- Lo que contesta el servidor --- */
     int correcto;                         /* 1 = éxito, 0 = error */
@@ -121,8 +124,8 @@ typedef struct {
     _Atomic int sesion_cerrada;           /* El servidor pone 1 cuando el admin elimina o
                                              cambia la cuenta con la que se inició sesión */
     /* LISTA_PROPIETARIOS y BUSCAR_PROPIETARIO: propietarios[0..total-1].
-     * LISTA_VEHICULOS, LISTA_MOVIMIENTOS y LISTA_USUARIOS además mandan "datos de
-     * apoyo" para mostrar nombres: los propietarios (y en LISTA_MOVIMIENTOS
+     * LISTA_VEHICULOS, LISTA_MOVIMIENTOS, LISTA_DENTRO y LISTA_USUARIOS además mandan
+     * "datos de apoyo" para mostrar nombres: los propietarios (y en los de movimientos
      * también los vehículos) van seguidos y la lista termina en el primer
      * registro con id 0. */
     Propietario propietarios[MAX_REGISTROS];

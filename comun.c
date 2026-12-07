@@ -323,6 +323,34 @@ const char *error_en_nombre_usuario(const char *nombre)
     return terminar_lista(&lista);
 }
 
+/* Inicio de sesión: solo revisa el formato (campo vacío, caracteres que
+ * ninguna cuenta puede tener). No dice si la cuenta existe ni si la
+ * contraseña es correcta: eso lo responde el servidor con un mensaje común. */
+const char *error_en_inicio_sesion(const char *usuario, const char *clave)
+{
+    ListaErrores lista = { "", 0 };
+    size_t longitud = strlen(usuario);
+    int caracter_malo = 0;
+    for (size_t i = 0; i < longitud && !caracter_malo; i++) {
+        unsigned char c = (unsigned char)usuario[i];
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.')) {
+            char caracter[8] = { (char)c, '\0' }, visible[24];
+            caracter_malo = 1;
+            agregar_error(&lista, "Boleta o usuario", "tiene %s; las boletas e identificadores llevan solo letras y "
+                          "números, y los usuarios de administrador además punto, guion o guion bajo.",
+                          c >= 128 ? "una letra con acento o un carácter especial" : describir_caracter(caracter, visible));
+        }
+    }
+    if (longitud == 0)
+        agregar_error(&lista, "Boleta o usuario", "está vacío; escribe tu boleta / No. de empleado / INE "
+                      "(o tu nombre de usuario si eres administrador).");
+    else if (longitud < 3)
+        agregar_error(&lista, "Boleta o usuario", "tiene %zu caracteres y ninguna cuenta tiene menos de 3.", longitud);
+    if (clave[0] == '\0')
+        agregar_error(&lista, "Contraseña", "está vacía; escribe la contraseña de tu cuenta.");
+    return terminar_lista(&lista);
+}
+
 const char *error_en_token(const char *escrito)
 {
     ListaErrores lista = { "", 0 };

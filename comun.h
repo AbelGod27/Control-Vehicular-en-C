@@ -124,6 +124,7 @@ const char *error_en_boleta(int tipo_propietario, const char *identificador);   
 const char *error_en_contrasena(const char *clave);
 const char *error_en_nombre_usuario(const char *nombre);
 const char *error_en_token(const char *escrito);
+const char *error_en_inicio_sesion(const char *usuario, const char *clave);   /* Solo formato */
 
 /* --- Seguridad: pone '\0' al final de cada texto de la estructura.
  *     El servidor lo usa con los datos que llegan del cliente por si

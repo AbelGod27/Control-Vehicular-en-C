@@ -23,6 +23,7 @@
  */
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -42,7 +43,10 @@ typedef struct {
 
 /* ===================== Prototipos internos ===================== */
 
+static int  recorrer_archivo(const FormatoArchivo *formato, void *registro,
+                             int (*recibir)(const void *registro, void *contexto), void *contexto);
 static int  leer_archivo(const FormatoArchivo *formato, void *lista);
+static int  guardar_en_lista(const void *registro, void *contexto);
 static int  agregar_linea(const FormatoArchivo *formato, const void *registro);
 static int  escribir_archivo(const FormatoArchivo *formato, const void *lista, size_t cantidad);
 static int  separar_campos(char *linea, char *campos[], int maximo);
@@ -79,9 +83,12 @@ static const FormatoArchivo formato_movimientos = {
 
 /* ===================== 1. Funciones genéricas ===================== */
 
-/* Lee todos los registros de un archivo (máximo MAX_REGISTROS).
- * Devuelve cuántos leyó, 0 si el archivo no existe, -1 si está dañado. */
-static int leer_archivo(const FormatoArchivo *formato, void *lista)
+/* Lee el archivo línea por línea y entrega cada registro válido a "recibir"
+ * (que devuelve 0 para detenerse con error). "registro" es un espacio del
+ * tamaño de un registro. Devuelve cuántos registros hay, 0 si el archivo no
+ * existe, -1 si está dañado. No tiene límite de líneas. */
+static int recorrer_archivo(const FormatoArchivo *formato, void *registro,
+                            int (*recibir)(const void *registro, void *contexto), void *contexto)
 {
     FILE *f = fopen(formato->archivo, "r");
     if (!f) return errno == ENOENT ? 0 : -1;
@@ -98,18 +105,41 @@ static int leer_archivo(const FormatoArchivo *formato, void *lista)
 
         char *campos[MAX_CAMPOS];
         int cantidad = separar_campos(linea, campos, MAX_CAMPOS);
-        char *destino = (char *)lista + (size_t)total * formato->tam_registro;
-        if (cantidad < 0 || total >= MAX_REGISTROS) {
+        memset(registro, 0, formato->tam_registro);
+        if (cantidad < 0 || !formato->leer(campos, cantidad, registro) || !recibir(registro, contexto))
             valido = 0;
-        } else {
-            memset(destino, 0, formato->tam_registro);
-            if (formato->leer(campos, cantidad, destino)) total++;
-            else valido = 0;
-        }
+        else
+            total++;
     }
     if (ferror(f)) valido = 0;
     if (fclose(f) != 0) valido = 0;
     return valido ? total : -1;
+}
+
+/* Para leer_archivo: copia el registro al final de la lista. */
+typedef struct {
+    char *lista;
+    size_t tam_registro;
+    int guardados;
+} ListaDestino;
+
+static int guardar_en_lista(const void *registro, void *contexto)
+{
+    ListaDestino *destino = contexto;
+    if (destino->guardados >= MAX_REGISTROS) return 0;   /* Más registros de los que caben */
+    memcpy(destino->lista + (size_t)destino->guardados * destino->tam_registro, registro, destino->tam_registro);
+    destino->guardados++;
+    return 1;
+}
+
+/* Lee todos los registros de un archivo (máximo MAX_REGISTROS).
+ * Devuelve cuántos leyó, 0 si el archivo no existe, -1 si está dañado. */
+static int leer_archivo(const FormatoArchivo *formato, void *lista)
+{
+    union { Propietario p; Vehiculo v; Usuario u; Movimiento m; } registro;
+    ListaDestino destino = { lista, formato->tam_registro, 0 };
+    if (formato->tam_registro > sizeof(registro)) return -1;
+    return recorrer_archivo(formato, &registro, guardar_en_lista, &destino);
 }
 
 /* Agrega un registro al final del archivo (lo crea con su encabezado si no existe). */
@@ -427,9 +457,106 @@ static int leer_movimiento(char *campos[], int cantidad, void *registro)
            COPIAR(m->usuario, campos[4]) && COPIAR(m->fecha, campos[5]);
 }
 
-int leer_movimientos(Movimiento lista[])
+/* El archivo de movimientos crece sin límite (es el historial completo).
+ * Estas funciones lo recorren entero sin guardarlo todo en memoria. */
+
+/* --- Últimos movimientos (con filtro opcional de placa) --- */
+typedef struct {
+    Movimiento *lista;      /* Se usa como anillo: el más nuevo pisa al más viejo */
+    const char *filtro;
+    int coincidencias;
+} UltimosMovimientos;
+
+static int guardar_si_coincide(const void *registro, void *contexto)
 {
-    return leer_archivo(&formato_movimientos, lista);
+    UltimosMovimientos *u = contexto;
+    const Movimiento *m = registro;
+    if (u->filtro[0] == '\0' || strcasestr(m->placa, u->filtro) != NULL) {
+        u->lista[u->coincidencias % MAX_REGISTROS] = *m;
+        u->coincidencias++;
+    }
+    return 1;
+}
+
+int leer_ultimos_movimientos(Movimiento lista[], const char *filtro, int *coincidencias)
+{
+    UltimosMovimientos u = { lista, filtro ? filtro : "", 0 };
+    Movimiento registro;
+    *coincidencias = 0;
+    if (recorrer_archivo(&formato_movimientos, &registro, guardar_si_coincide, &u) < 0) return -1;
+    *coincidencias = u.coincidencias;
+    if (u.coincidencias <= MAX_REGISTROS) return u.coincidencias;
+
+    /* El anillo dio vueltas: el más viejo está en "inicio"; se acomoda en orden */
+    Movimiento ordenados[MAX_REGISTROS];   /* Local (no static): varios hilos leen a la vez */
+    int inicio = u.coincidencias % MAX_REGISTROS;
+    for (int i = 0; i < MAX_REGISTROS; i++) ordenados[i] = lista[(inicio + i) % MAX_REGISTROS];
+    memcpy(lista, ordenados, sizeof(ordenados));
+    return MAX_REGISTROS;
+}
+
+/* --- Último movimiento de un vehículo --- */
+typedef struct {
+    int id_vehiculo;
+    int encontrado;
+    int id_mayor;
+    Movimiento *ultimo;
+} BuscarUltimo;
+
+static int recordar_si_es_del_vehiculo(const void *registro, void *contexto)
+{
+    BuscarUltimo *b = contexto;
+    const Movimiento *m = registro;
+    if (m->id > b->id_mayor) b->id_mayor = m->id;
+    if (m->id_vehiculo == b->id_vehiculo) { *b->ultimo = *m; b->encontrado = 1; }
+    return 1;
+}
+
+int ultimo_movimiento_de_vehiculo(int id_vehiculo, Movimiento *ultimo, int *id_mayor)
+{
+    BuscarUltimo b = { id_vehiculo, 0, 0, ultimo };
+    Movimiento registro;
+    if (recorrer_archivo(&formato_movimientos, &registro, recordar_si_es_del_vehiculo, &b) < 0) return -1;
+    *id_mayor = b.id_mayor;
+    return b.encontrado;
+}
+
+/* --- Vehículos que siguen dentro --- */
+typedef struct {
+    const Vehiculo *vehiculos;
+    int num_vehiculos;
+    Movimiento *ultimo;     /* ultimo[i]: último movimiento de vehiculos[i] (id 0 = ninguno) */
+} UltimoDeCadaUno;
+
+static int recordar_ultimo_de_cada_uno(const void *registro, void *contexto)
+{
+    UltimoDeCadaUno *u = contexto;
+    const Movimiento *m = registro;
+    for (int i = 0; i < u->num_vehiculos; i++)
+        if (u->vehiculos[i].id == m->id_vehiculo) u->ultimo[i] = *m;
+    return 1;
+}
+
+static int comparar_por_id(const void *a, const void *b)
+{
+    const Movimiento *x = a, *y = b;
+    return (x->id > y->id) - (x->id < y->id);
+}
+
+int leer_vehiculos_dentro(const Vehiculo vehiculos[], int num_vehiculos, Movimiento dentro[])
+{
+    Movimiento ultimo[MAX_REGISTROS];   /* Local (no static): varios hilos leen a la vez */
+    Movimiento registro;
+    if (num_vehiculos > MAX_REGISTROS) num_vehiculos = MAX_REGISTROS;
+    memset(ultimo, 0, sizeof(ultimo));
+    UltimoDeCadaUno u = { vehiculos, num_vehiculos, ultimo };
+    if (recorrer_archivo(&formato_movimientos, &registro, recordar_ultimo_de_cada_uno, &u) < 0) return -1;
+
+    int total = 0;
+    for (int i = 0; i < num_vehiculos; i++)
+        if (ultimo[i].id != 0 && ultimo[i].tipo == MOVIMIENTO_ENTRADA) dentro[total++] = ultimo[i];
+    qsort(dentro, (size_t)total, sizeof(Movimiento), comparar_por_id);   /* Por hora de entrada */
+    return total;
 }
 
 int guardar_movimiento(const Movimiento *m)

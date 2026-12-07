@@ -72,6 +72,13 @@ int main(void){
 
   /* --- admin: valida las solicitudes --- */
   ENTRAR("admin","Admin-Emilio123!"); ESPERA(pedir(INICIAR_SESION)==0,"clave anterior ya no sirve");
+  { char con_cuenta[TAM_MENSAJE], sin_cuenta[TAM_MENSAJE];
+    ENTRAR("admin","Equivocada1!"); pedir(INICIAR_SESION); snprintf(con_cuenta,sizeof(con_cuenta),"%s",memoria->mensaje);
+    ENTRAR("nadie9999","Equivocada1!"); pedir(INICIAR_SESION); snprintf(sin_cuenta,sizeof(sin_cuenta),"%s",memoria->mensaje);
+    ESPERA(strcmp(con_cuenta,sin_cuenta)==0 && strstr(con_cuenta,"Bloq May")!=NULL,"login fallido: mismo mensaje con pistas, exista o no la cuenta"); }
+  ESPERA(error_en_inicio_sesion("","")!=NULL && strstr(error_en_inicio_sesion("",""),"2 datos")!=NULL,"login vacío señala los 2 campos");
+  ESPERA(error_en_inicio_sesion("ab c","x")!=NULL && strstr(error_en_inicio_sesion("ab c","x"),"un espacio")!=NULL,"login con espacio lo señala");
+  ESPERA(error_en_inicio_sesion("admin","admin")==NULL && error_en_inicio_sesion("2023630145","Prueba2026!")==NULL,"login con formato correcto no da error");
   ENTRAR("admin","admin"); ESPERA(pedir(INICIAR_SESION)==1 && memoria->rol==ROL_ADMIN,"login admin con clave del README");
   SOLICITUD(0,"2025630010","Laura"); ESPERA(pedir(CREAR_USUARIO)==0 && strstr(memoria->mensaje,"Crear cuenta"),"el admin ya no registra cuentas");
   ESPERA(pedir(LISTA_USUARIOS)==1 && memoria->total==6 && memoria->usuarios[1].estado==CUENTA_PENDIENTE && memoria->usuarios[1].token[0]==0,"lista muestra pendientes sin token");
@@ -105,6 +112,27 @@ int main(void){
   ESPERA(pedir(LISTA_MOVIMIENTOS)==1 && memoria->total==2 && strcmp(memoria->movimientos[0].usuario,"admin")==0,"historial");
   ESPERA(memoria->vehiculos[0].id==1 && memoria->vehiculos[2].id==0 && strcmp(memoria->propietarios[0].nombre,"José")==0 && memoria->propietarios[3].id==5 && memoria->propietarios[4].id==0,"historial trae vehiculos y dueños (terminan en id 0)");
   ESPERA(pedir(LISTA_USUARIOS)==1 && memoria->propietarios[0].id==1 && memoria->propietarios[4].id==0,"lista de cuentas trae los propietarios");
+
+  /* --- historial sin límite: más de MAX_REGISTROS (200) movimientos --- */
+  { int bien;
+    /* IPN-0002 entra y se queda dentro mientras ABC-1234 entra y sale 250 veces */
+    memset(&memoria->movimiento,0,sizeof(Movimiento)); memoria->movimiento.tipo=MOVIMIENTO_ENTRADA; memoria->movimiento.id_vehiculo=2;
+    bien = pedir(REGISTRAR_MOVIMIENTO)==1;
+    for (int i=0; i<250 && bien; i++) {
+      memset(&memoria->movimiento,0,sizeof(Movimiento)); memoria->movimiento.id_vehiculo=1;
+      memoria->movimiento.tipo = i%2==0 ? MOVIMIENTO_ENTRADA : MOVIMIENTO_SALIDA;
+      bien = pedir(REGISTRAR_MOVIMIENTO)==1;
+    }
+    ESPERA(bien,"251 movimientos más: el historial pasa de 200 (253)"); }
+  memset(&memoria->movimiento,0,sizeof(Movimiento));
+  ESPERA(pedir(LISTA_MOVIMIENTOS)==1 && memoria->total==200 && memoria->movimientos[0].id==54 && memoria->movimientos[199].id==253 && strstr(memoria->mensaje,"200 más recientes de 253"),"historial manda los 200 más recientes y avisa");
+  strcpy(memoria->movimiento.placa,"ipn");
+  ESPERA(pedir(LISTA_MOVIMIENTOS)==1 && memoria->total==1 && memoria->movimientos[0].id==3 && memoria->mensaje[0]==0,"filtro de placa busca en todo el historial");
+  ESPERA(pedir(LISTA_DENTRO)==1 && memoria->total==1 && strcmp(memoria->movimientos[0].placa,"IPN-0002")==0,"dentro ahora: ve la entrada de hace 250 movimientos");
+  memset(&memoria->movimiento,0,sizeof(Movimiento)); memoria->movimiento.tipo=MOVIMIENTO_ENTRADA; memoria->movimiento.id_vehiculo=2;
+  ESPERA(pedir(REGISTRAR_MOVIMIENTO)==0 && strstr(memoria->mensaje,"ya está dentro"),"doble entrada se detecta aunque sea antigua");
+  memoria->movimiento.tipo=MOVIMIENTO_SALIDA; ESPERA(pedir(REGISTRAR_MOVIMIENTO)==1,"su salida se registra (id 254)");
+  ESPERA(pedir(LISTA_DENTRO)==1 && memoria->total==0,"ya no queda nadie dentro");
 
   /* --- quien ya esta registrado sin cuenta reclama su registro --- */
   pedir(CERRAR_SESION);

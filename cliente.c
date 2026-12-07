@@ -55,14 +55,27 @@
 #define TAM_CELDA       128      /* Bytes por celda */
 #define ESPERA_TECLA_MS 500      /* Cada cuánto se revisa si el servidor sigue vivo */
 #define ESPERA_RESPUESTA_S 15    /* Segundos máximos esperando al servidor */
+#define MIN_COLUMNAS    80       /* Tamaño mínimo de la terminal */
+#define MIN_FILAS       24
+#define RESPALDO_FILAS  300      /* Copia de la pantalla para redibujar al cambiar el tamaño */
+#define RESPALDO_COLUMNAS 1000
+#define FILA_DESDE_ABAJO(n) (-(n))   /* elegir_opcion: fila contada desde abajo (se recalcula) */
 
 #define MENSAJE_SIN_CONEXION "Se perdió la conexión con el servidor. Cierra el cliente y vuelve a abrirlo."
 
 static int rol_actual = ROL_SIN_SESION;
 static int conexion_activa = 1;                  /* 0 cuando el servidor deja de responder */
+static int aviso_sin_conexion_visto = 0;         /* 1 cuando ya se mostró "Se perdió la conexión" */
 static char usuario_actual[TAM_USUARIO];
 static volatile sig_atomic_t salida_pedida = 0;  /* 1 al presionar Ctrl+C */
 static int sesion_expulsada = 0;                 /* 1 si el admin eliminó o cambió la cuenta en uso */
+
+/* Cambio de tamaño de la ventana: antes de esperar cada tecla se guarda una
+ * copia de la pantalla; si la ventana cambia, se restaura la parte de arriba y
+ * cada función redibuja la suya (pie, mensajes, opciones) en su nuevo lugar. */
+static WINDOW *respaldo = NULL;
+static int filas_respaldo = 0, columnas_respaldo = 0;
+static char titulo_actual[128];                  /* Para redibujar la barra al nuevo ancho */
 
 /* Una columna de tabla: su título y el ancho mínimo al que se puede recortar. */
 typedef struct {
@@ -140,7 +153,10 @@ static int  total_recibido(void);
 
 /* 12. Interfaz */
 static void titulo(const char *texto);
+static void dibujar_encabezado(const char *texto);
 static int  mostrar_resultado(int correcto, const char *texto);
+static void mostrar_aviso(const char *texto);
+static int  mostrar_mensaje(int correcto, int se_puede_corregir, const char *texto);
 static int  dibujar_mensaje(int fila, int ultima_fila, const char *texto, int dibujar);
 static int  confirmar(const char *pregunta);
 static void pie(const char *largo, const char *corto);
@@ -150,8 +166,8 @@ static int  leer_texto(int fila, const char *etiqueta, char *destino, int maximo
 static int  leer_contrasena(int fila, const char *etiqueta, char *destino, int maximo);
 static int  editar_linea(int fila, const char *etiqueta, char *destino, int maximo, int ocultar);
 static int  capturar_formulario(const char *titulo_formulario, CampoFormulario campos[], int cantidad);
-static void mostrar_lista(const char *titulo_pantalla, const char *encabezado,
-                          char filas[][ANCHO_FILA], int total, int empezar_al_final, const char *si_vacia);
+static int  mostrar_lista(const char *titulo_pantalla, const char *encabezado,
+                          char filas[][ANCHO_FILA], int total, int inicio, const char *si_vacia);
 static void agregar_celda(char *fila, size_t capacidad, const char *texto, int ancho);
 static void mostrar_tabla(const char *titulo_pantalla, const Columna columnas[], int n_columnas,
                           int total, int empezar_al_final, const char *si_vacia);
@@ -162,7 +178,12 @@ static void nombre_de_propietario(int id, char *destino, size_t capacidad);
 static int  ancho_en_pantalla(const char *texto);
 static void agregar_caracter(char *destino, int maximo, wint_t caracter);
 static void borrar_ultimo_caracter(char *texto);
-static int  leer_tecla(wint_t *codigo, int vigilar_servidor);
+static int  leer_tecla(wint_t *codigo, int vigilar_servidor, int fila_banda);
+static int  es_cambio_de_tamano(int especial, wint_t codigo);
+static int  pantalla_muy_chica(void);
+static void esperar_tamano_minimo(void);
+static void guardar_pantalla(void);
+static void restaurar_pantalla(int fila_banda);
 static int  es_enter(int especial, wint_t codigo);
 static int  es_escape(int especial, wint_t codigo);
 static int  es_borrar(int especial, wint_t codigo);
@@ -182,10 +203,14 @@ int main(void)
         return 1;
     }
 
-    signal(SIGINT, pedir_salida);
+    signal(SIGINT, pedir_salida);    /* Ctrl+C */
+    signal(SIGTERM, pedir_salida);   /* kill */
+    signal(SIGHUP, pedir_salida);    /* Se cerró la ventana: igual se desconecta y limpia */
+    signal(SIGPIPE, SIG_IGN);
     iniciar_pantalla();
     menu_bienvenida();
 
+    if (respaldo) delwin(respaldo);
     endwin();
     cliente_desconectar();
     printf("Hasta luego.\n");
@@ -207,6 +232,8 @@ static void iniciar_pantalla(void)
     init_pair(COLOR_ERROR, COLOR_RED, COLOR_BLACK);
     init_pair(COLOR_TITULO, COLOR_CYAN, COLOR_BLACK);
     init_pair(COLOR_MARCO, COLOR_BLUE, COLOR_BLACK);
+    respaldo = newpad(RESPALDO_FILAS, RESPALDO_COLUMNAS);
+    esperar_tamano_minimo();       /* Si la terminal es chica, pedir que la agranden */
 }
 
 /* Ctrl+C: solo marca la bandera; los menús se cierran solos y main limpia. */
@@ -231,14 +258,20 @@ static void menu_bienvenida(void)
             if (sesion_expulsada && conexion_activa && !salida_pedida) {
                 sesion_expulsada = 0;
                 titulo("Sesión cerrada");
-                mostrar_resultado(0, "El administrador eliminó o cambió tu cuenta. Se cerró tu sesión.");
+                mostrar_aviso("El administrador eliminó o cambió tu cuenta. Se cerró tu sesión.");
             }
             sesion_expulsada = 0;
         } else if (opcion == 1) {
             crear_cuenta();
         } else if (!conexion_activa || salida_pedida || confirmar("¿Salir del programa?")) {
-            return;
+            break;
         }
+    }
+    /* Si la caída se notó fuera de un menú (por ejemplo, viendo una tabla),
+     * todas las pantallas regresan hasta aquí sin avisar: se avisa ahora. */
+    if (!conexion_activa && !salida_pedida && !aviso_sin_conexion_visto) {
+        titulo("Sin conexión");
+        mostrar_resultado(0, MENSAJE_SIN_CONEXION);
     }
 }
 
@@ -357,6 +390,14 @@ static int iniciar_sesion(void)
     mvprintw(6, 3, "Administradores: escribe tu nombre de usuario.");
     if (!leer_texto(8, "Boleta o usuario", usuario, (int)sizeof(usuario) - 1)) return 0;
     if (!leer_contrasena(10, "Contraseña", contrasena, (int)sizeof(contrasena) - 1)) return 0;
+
+    /* Errores de formato: se dicen exactos sin preguntar al servidor */
+    const char *error = error_en_inicio_sesion(usuario, contrasena);
+    if (error != NULL) {
+        memset(contrasena, 0, sizeof(contrasena));
+        mostrar_resultado(0, error);
+        return 0;
+    }
 
     snprintf(memoria->usuario, sizeof(memoria->usuario), "%s", usuario);
     snprintf(memoria->contrasena, sizeof(memoria->contrasena), "%s", contrasena);
@@ -845,6 +886,9 @@ static void ver_historial(void)
     mvprintw(6, 3, "Déjalo vacío y presiona ENTER para ver todo el historial.");
     if (!leer_texto(8, "Placa", filtro, TAM_PLACA - 1)) return;
     convertir_mayusculas(filtro);
+    /* El servidor filtra en todo el historial y manda los más recientes */
+    memset(&memoria->movimiento, 0, sizeof(memoria->movimiento));
+    snprintf(memoria->movimiento.placa, sizeof(memoria->movimiento.placa), "%s", filtro);
     if (!solicitar(LISTA_MOVIMIENTOS, mensaje)) { mostrar_resultado(0, mensaje); return; }
 
     const Columna columnas[] = { {"ID", 2}, {"MOVIMIENTO", 7}, {"PLACA", 8}, {"TIPO", 6},
@@ -852,7 +896,6 @@ static void ver_historial(void)
     int total = total_recibido(), filas = 0;
     for (int i = 0; i < total; i++) {
         const Movimiento *m = &memoria->movimientos[i];
-        if (filtro[0] && strstr(m->placa, filtro) == NULL) continue;
         const Vehiculo *v = vehiculo_de_apoyo(m->id_vehiculo);
         char id[12], dueno[2 * TAM_NOMBRE];
         snprintf(id, sizeof(id), "%d", m->id);
@@ -866,35 +909,34 @@ static void ver_historial(void)
         celda(filas, 6, m->usuario);
         filas++;
     }
-    char nombre[TAM_PLACA + 48], vacia[TAM_PLACA + 64];
+    char nombre[TAM_PLACA + 48 + TAM_MENSAJE], vacia[TAM_PLACA + 64];
+    /* Si el historial es más grande de lo que cabe, el servidor manda en el
+     * mensaje "N más recientes de M" */
+    char parte[TAM_MENSAJE + 4] = "";
+    if (mensaje[0]) snprintf(parte, sizeof(parte), " (%s)", mensaje);
     if (filtro[0]) {
-        snprintf(nombre, sizeof(nombre), "Historial de las placas con \"%s\"", filtro);
+        snprintf(nombre, sizeof(nombre), "Historial de las placas con \"%s\"%s", filtro, parte);
         snprintf(vacia, sizeof(vacia), "Ninguna placa con \"%s\" tiene movimientos.", filtro);
     } else {
-        snprintf(nombre, sizeof(nombre), "Historial de entradas y salidas");
+        snprintf(nombre, sizeof(nombre), "Historial de entradas y salidas%s", parte);
         snprintf(vacia, sizeof(vacia), "Todavía no hay movimientos registrados.");
     }
     /* Empieza al final para ver primero lo más reciente */
     mostrar_tabla(nombre, columnas, 7, filas, 1, vacia);
 }
 
-/* Vehículos cuyo último movimiento fue una entrada, con la hora en que entraron. */
+/* Vehículos cuyo último movimiento fue una entrada, con la hora en que entraron.
+ * El servidor los busca en todo el historial (LISTA_DENTRO). */
 static void ver_vehiculos_dentro(void)
 {
     char mensaje[TAM_MENSAJE];
-    if (!solicitar(LISTA_MOVIMIENTOS, mensaje)) { mostrar_resultado(0, mensaje); return; }
+    if (!solicitar(LISTA_DENTRO, mensaje)) { mostrar_resultado(0, mensaje); return; }
 
     const Columna columnas[] = { {"PLACA", 8}, {"TIPO", 6}, {"MARCA", 6}, {"COLOR", 5},
                                  {"DUEÑO", 10}, {"ENTRÓ", 19} };
     int total = total_recibido(), filas = 0;
-    /* Se recorre en orden: cada entrada cuyo vehículo ya no vuelve a moverse
-     * después es un vehículo que sigue dentro (quedan ordenados por hora de entrada). */
-    for (int i = 0; i < total; i++) {
+    for (int i = 0; i < total; i++) {   /* Ya vienen ordenados por hora de entrada */
         const Movimiento *m = &memoria->movimientos[i];
-        int sigue = m->tipo == MOVIMIENTO_ENTRADA;
-        for (int j = i + 1; j < total && sigue; j++)
-            if (memoria->movimientos[j].id_vehiculo == m->id_vehiculo) sigue = 0;
-        if (!sigue) continue;
         const Vehiculo *v = vehiculo_de_apoyo(m->id_vehiculo);
         char dueno[2 * TAM_NOMBRE];
         nombre_de_propietario(v ? v->id_propietario : 0, dueno, sizeof(dueno));
@@ -1211,6 +1253,19 @@ static int total_recibido(void)
 static void titulo(const char *texto)
 {
     erase();
+    dibujar_encabezado(texto);
+}
+
+/* Barra de arriba, título de la pantalla y línea debajo (sin borrar lo demás). */
+static void dibujar_encabezado(const char *texto)
+{
+    if (texto != titulo_actual) snprintf(titulo_actual, sizeof(titulo_actual), "%s", texto);
+    move(0, 0);
+    clrtoeol();
+    move(2, 0);
+    clrtoeol();
+    move(3, 0);
+    clrtoeol();
     attron(COLOR_PAIR(COLOR_MARCO) | A_BOLD | A_REVERSE);
     mvhline(0, 0, ' ', COLS);
     mvprintw(0, 2, "CONTROL VEHICULAR  |  IPN");
@@ -1259,23 +1314,43 @@ static int dibujar_mensaje(int fila, int ultima_fila, const char *texto, int dib
  * Devuelve 1 si el usuario presionó ESC (quiere regresar). */
 static int mostrar_resultado(int correcto, const char *texto)
 {
-    int filas = dibujar_mensaje(0, 0, texto, 0);
-    int inicio = LINES - 3 - (filas - 1);
-    if (inicio < 4) inicio = 4;   /* Debajo del título */
-    move(inicio - 1, 0);
-    clrtobot();
-    attron(COLOR_PAIR(correcto ? COLOR_EXITO : COLOR_ERROR) | A_BOLD);
-    dibujar_mensaje(inicio, LINES - 3, texto, 1);
-    attroff(COLOR_PAIR(correcto ? COLOR_EXITO : COLOR_ERROR) | A_BOLD);
-    if (!conexion_activa)
-        mvprintw(LINES - 2, 2, "Presiona ENTER para salir");
-    else
-        pie(correcto ? "Presiona ENTER para continuar" : "ENTER: corregir / intentar de nuevo    ESC: regresar",
-            correcto ? "ENTER: continuar" : "ENTER: corregir   ESC: regresar");
-    curs_set(0);
-    refresh();
-    wint_t codigo;
-    int especial = leer_tecla(&codigo, 0);
+    return mostrar_mensaje(correcto, !correcto, texto);
+}
+
+/* Aviso en rojo que no se corrige (por ejemplo, sesión cerrada por el
+ * administrador): solo pide ENTER para continuar. */
+static void mostrar_aviso(const char *texto)
+{
+    mostrar_mensaje(0, 0, texto);
+}
+
+/* Muestra el mensaje en verde (correcto) o rojo y espera una tecla.
+ * se_puede_corregir elige el pie: "corregir / intentar de nuevo" o solo
+ * "continuar". Devuelve 1 si se presionó ESC. */
+static int mostrar_mensaje(int correcto, int se_puede_corregir, const char *texto)
+{
+    int inicio = 4, especial = 1;
+    wint_t codigo = KEY_RESIZE;
+    while (es_cambio_de_tamano(especial, codigo)) {   /* Se redibuja si cambia la ventana */
+        int filas = dibujar_mensaje(0, 0, texto, 0);
+        inicio = LINES - 3 - (filas - 1);
+        if (inicio < 4) inicio = 4;   /* Debajo del título */
+        move(inicio - 1, 0);
+        clrtobot();
+        attron(COLOR_PAIR(correcto ? COLOR_EXITO : COLOR_ERROR) | A_BOLD);
+        dibujar_mensaje(inicio, LINES - 3, texto, 1);
+        attroff(COLOR_PAIR(correcto ? COLOR_EXITO : COLOR_ERROR) | A_BOLD);
+        if (!conexion_activa) {
+            mvprintw(LINES - 2, 2, "Presiona ENTER para salir");
+            aviso_sin_conexion_visto = 1;   /* Cualquier mensaje con este pie ya avisó */
+        }
+        else
+            pie(se_puede_corregir ? "ENTER: corregir / intentar de nuevo    ESC: regresar" : "Presiona ENTER para continuar",
+                se_puede_corregir ? "ENTER: corregir   ESC: regresar" : "ENTER: continuar");
+        curs_set(0);
+        refresh();
+        especial = leer_tecla(&codigo, 0, inicio - 1);
+    }
     move(inicio - 1, 0);
     clrtobot();
     return es_escape(especial, codigo);
@@ -1286,12 +1361,8 @@ static int mostrar_resultado(int correcto, const char *texto)
 static int confirmar(const char *pregunta)
 {
     const char *opciones[] = { "No", "Sí" };
-    int fila = LINES - 6;   /* Pregunta + 2 opciones + pie */
-    if (fila < 5) fila = 5;
-    attron(COLOR_PAIR(COLOR_MARCO));
-    mvhline(fila - 1, 2, ACS_HLINE, COLS - 4);
-    attroff(COLOR_PAIR(COLOR_MARCO));
-    return elegir_opcion(fila, pregunta, opciones, 2, 0) == 1;
+    /* 6 filas desde abajo: pregunta + 2 opciones + pie; con línea separadora arriba */
+    return elegir_opcion(FILA_DESDE_ABAJO(6), pregunta, opciones, 2, 0) == 1;
 }
 
 /* Instrucciones en la penúltima fila: el texto largo si cabe en el ancho de
@@ -1337,7 +1408,7 @@ static int menu(const char *nombre, const char *opciones[], int n)
         refresh();
 
         wint_t codigo;
-        int especial = leer_tecla(&codigo, 1);
+        int especial = leer_tecla(&codigo, 1, 0);   /* Se redibuja completo */
         if (!conexion_activa) {
             mostrar_resultado(0, MENSAJE_SIN_CONEXION);
             elegida = n - 1;
@@ -1357,15 +1428,28 @@ static int menu(const char *nombre, const char *opciones[], int n)
 }
 
 /* Lista de opciones dentro de una pantalla (por ejemplo, el tipo de vehículo).
- * "inicial" es la opción marcada al principio. Devuelve la elegida, o -1 con ESC. */
-static int elegir_opcion(int fila, const char *etiqueta, const char *opciones[], int n, int inicial)
+ * "inicial" es la opción marcada al principio. Devuelve la elegida, o -1 con ESC.
+ * Con FILA_DESDE_ABAJO(n) la lista va a n filas del final, con una línea
+ * separadora arriba, y se acomoda sola si cambia el tamaño de la ventana. */
+static int elegir_opcion(int fila_pedida, const char *etiqueta, const char *opciones[], int n, int inicial)
 {
     int seleccion = (inicial >= 0 && inicial < n) ? inicial : 0;
     int elegida = -2;   /* -2 = todavía no se elige; -1 = ESC */
+    int desde_abajo = fila_pedida < 0;
+    int fila = fila_pedida;
     curs_set(0);
     while (elegida == -2) {
-        move(fila, 0);
+        if (desde_abajo) {
+            fila = LINES + fila_pedida;
+            if (fila < 5) fila = 5;
+        }
+        move(desde_abajo ? fila - 1 : fila, 0);
         clrtobot();
+        if (desde_abajo) {
+            attron(COLOR_PAIR(COLOR_MARCO));
+            mvhline(fila - 1, 2, ACS_HLINE, COLS - 4);
+            attroff(COLOR_PAIR(COLOR_MARCO));
+        }
         mvprintw(fila, 2, "%s", etiqueta);
         for (int i = 0; i < n; i++) {
             if (i == seleccion) attron(COLOR_PAIR(COLOR_SELECCION) | A_BOLD);
@@ -1381,14 +1465,14 @@ static int elegir_opcion(int fila, const char *etiqueta, const char *opciones[],
         refresh();
 
         wint_t codigo;
-        int especial = leer_tecla(&codigo, 0);
+        int especial = leer_tecla(&codigo, 0, desde_abajo ? fila - 1 : fila);
         if (salida_pedida || es_escape(especial, codigo)) elegida = -1;
         else if (es_enter(especial, codigo)) elegida = seleccion;
         else if (especial && codigo == KEY_UP) seleccion = (seleccion - 1 + n) % n;
         else if (especial && codigo == KEY_DOWN) seleccion = (seleccion + 1) % n;
         else if (!especial && codigo >= L'1' && codigo < (wint_t)(L'1' + n)) elegida = (int)(codigo - L'1');
     }
-    move(fila, 0);
+    move(desde_abajo ? fila - 1 : fila, 0);
     clrtobot();
     return elegida;
 }
@@ -1418,12 +1502,13 @@ static int editar_linea(int fila, const char *etiqueta, char *destino, int maxim
     clrtoeol();
     mvprintw(fila, 2, "%s: ", etiqueta);
     int columna = getcurx(stdscr);
-    pie("ENTER: aceptar    ESC: regresar    Ctrl+U: borrar todo",
-        "ENTER: aceptar  ESC: regresar  Ctrl+U: borrar");
     curs_set(1);
 
     int resultado = -1;   /* -1 = editando; 1 = ENTER; 0 = ESC o Ctrl+C */
     while (resultado == -1) {
+        mvprintw(fila, 2, "%s: ", etiqueta);   /* Por si la ventana cambió de tamaño */
+        pie("ENTER: aceptar    ESC: regresar    Ctrl+U: borrar todo",
+            "ENTER: aceptar  ESC: regresar  Ctrl+U: borrar");
         move(fila, columna);
         clrtoeol();
         if (ocultar) for (int i = ancho_en_pantalla(destino); i > 0; i--) addch('*');
@@ -1431,7 +1516,7 @@ static int editar_linea(int fila, const char *etiqueta, char *destino, int maxim
         refresh();
 
         wint_t codigo;
-        int especial = leer_tecla(&codigo, 0);
+        int especial = leer_tecla(&codigo, 0, LINES - 2);   /* Solo el pie es de abajo */
         if (salida_pedida || es_escape(especial, codigo)) resultado = 0;
         else if (es_enter(especial, codigo)) resultado = 1;
         else if (es_borrar(especial, codigo)) borrar_ultimo_caracter(destino);
@@ -1466,7 +1551,7 @@ static int capturar_formulario(const char *titulo_formulario, CampoFormulario ca
         refresh();
 
         wint_t codigo;
-        int especial = leer_tecla(&codigo, 0);
+        int especial = leer_tecla(&codigo, 0, 0);   /* Se redibuja completo */
         char *valor = campos[actual].valor;
         if (salida_pedida || es_escape(especial, codigo)) {
             resultado = 0;
@@ -1490,20 +1575,24 @@ static int capturar_formulario(const char *titulo_formulario, CampoFormulario ca
 }
 
 /* Tabla con desplazamiento: muestra las filas que caben y permite moverse
- * con flechas y RePág/AvPág. */
-static void mostrar_lista(const char *titulo_pantalla, const char *encabezado,
-                          char filas[][ANCHO_FILA], int total, int empezar_al_final, const char *si_vacia)
+ * con flechas y RePág/AvPág. "inicio" es la primera fila visible (-1 = las
+ * últimas). Devuelve LISTA_TERMINADA al salir, o la fila donde iba si cambió
+ * el ancho de la ventana (mostrar_tabla vuelve a medir las columnas). */
+#define LISTA_TERMINADA (-2)
+static int mostrar_lista(const char *titulo_pantalla, const char *encabezado,
+                         char filas[][ANCHO_FILA], int total, int inicio, const char *si_vacia)
 {
     const int primera = 5;
-    int visibles = LINES - primera - 3;
-    if (visibles < 1) visibles = 1;
-    int maximo_inicio = total > visibles ? total - visibles : 0;
-    int inicio = empezar_al_final ? maximo_inicio : 0;
+    int visibles = 1, maximo_inicio = 0, columnas_al_entrar = COLS;
+    int resultado = LISTA_TERMINADA - 1;   /* Todavía viendo */
     char recorte[ANCHO_FILA];
 
     curs_set(0);
-    int viendo = 1;   /* 0 al presionar ENTER, ESC o Ctrl+C */
-    while (viendo) {
+    while (resultado == LISTA_TERMINADA - 1) {
+        visibles = LINES - primera - 3;   /* Se recalcula: la ventana puede cambiar */
+        if (visibles < 1) visibles = 1;
+        maximo_inicio = total > visibles ? total - visibles : 0;
+        if (inicio < 0 || inicio > maximo_inicio) inicio = maximo_inicio;
         titulo(titulo_pantalla);
         recorte[0] = '\0';
         agregar_celda(recorte, sizeof(recorte), encabezado, COLS - 4);
@@ -1533,8 +1622,9 @@ static void mostrar_lista(const char *titulo_pantalla, const char *encabezado,
         refresh();
 
         wint_t codigo;
-        int especial = leer_tecla(&codigo, 0);
-        if (salida_pedida || es_escape(especial, codigo) || es_enter(especial, codigo)) viendo = 0;
+        int especial = leer_tecla(&codigo, 1, 0);   /* 1: avisa si se cae el servidor */
+        if (salida_pedida || es_escape(especial, codigo) || es_enter(especial, codigo)) resultado = LISTA_TERMINADA;
+        else if (es_cambio_de_tamano(especial, codigo) && COLS != columnas_al_entrar) resultado = inicio;
         else if (especial) {
             if (codigo == KEY_UP) inicio--;
             else if (codigo == KEY_DOWN) inicio++;
@@ -1546,6 +1636,7 @@ static void mostrar_lista(const char *titulo_pantalla, const char *encabezado,
         if (inicio < 0) inicio = 0;
         if (inicio > maximo_inicio) inicio = maximo_inicio;
     }
+    return resultado;
 }
 
 /* Guarda el texto de una celda de la tabla que se está armando. */
@@ -1562,37 +1653,41 @@ static void mostrar_tabla(const char *titulo_pantalla, const Columna columnas[],
                           int total, int empezar_al_final, const char *si_vacia)
 {
     static char filas[MAX_REGISTROS][ANCHO_FILA];
-    char encabezado[ANCHO_FILA] = "";
-    int ancho[MAX_COLUMNAS], suma = 0;
     if (n_columnas > MAX_COLUMNAS) n_columnas = MAX_COLUMNAS;
     if (total > MAX_REGISTROS) total = MAX_REGISTROS;
+    int inicio = empezar_al_final ? -1 : 0;   /* -1 = mostrar las últimas filas */
 
-    for (int c = 0; c < n_columnas; c++) {
-        ancho[c] = ancho_en_pantalla(columnas[c].titulo);
-        for (int f = 0; f < total; f++) {
-            int w = ancho_en_pantalla(celdas[f][c]);
-            if (w > ancho[c]) ancho[c] = w;
+    /* Si cambia el ancho de la ventana se vuelven a medir las columnas */
+    while (inicio != LISTA_TERMINADA) {
+        char encabezado[ANCHO_FILA] = "";
+        int ancho[MAX_COLUMNAS], suma = 0;
+        for (int c = 0; c < n_columnas; c++) {
+            ancho[c] = ancho_en_pantalla(columnas[c].titulo);
+            for (int f = 0; f < total; f++) {
+                int w = ancho_en_pantalla(celdas[f][c]);
+                if (w > ancho[c]) ancho[c] = w;
+            }
+            if (ancho[c] < columnas[c].minimo) ancho[c] = columnas[c].minimo;
+            suma += ancho[c];
         }
-        if (ancho[c] < columnas[c].minimo) ancho[c] = columnas[c].minimo;
-        suma += ancho[c];
-    }
-    /* Espacio disponible: la pantalla menos márgenes y un espacio entre columnas */
-    int sobra = suma - (COLS - 4 - n_columnas);
-    int se_puede = 1;
-    while (sobra > 0 && se_puede) {
-        int mas_ancha = -1;
-        for (int c = 0; c < n_columnas; c++)
-            if (ancho[c] > columnas[c].minimo && (mas_ancha < 0 || ancho[c] > ancho[mas_ancha])) mas_ancha = c;
-        if (mas_ancha < 0) se_puede = 0;   /* Todas en su mínimo: el resto se corta a la derecha */
-        else { ancho[mas_ancha]--; sobra--; }
-    }
+        /* Espacio disponible: la pantalla menos márgenes y un espacio entre columnas */
+        int sobra = suma - (COLS - 4 - n_columnas);
+        int se_puede = 1;
+        while (sobra > 0 && se_puede) {
+            int mas_ancha = -1;
+            for (int c = 0; c < n_columnas; c++)
+                if (ancho[c] > columnas[c].minimo && (mas_ancha < 0 || ancho[c] > ancho[mas_ancha])) mas_ancha = c;
+            if (mas_ancha < 0) se_puede = 0;   /* Todas en su mínimo: el resto se corta a la derecha */
+            else { ancho[mas_ancha]--; sobra--; }
+        }
 
-    for (int c = 0; c < n_columnas; c++) agregar_celda(encabezado, sizeof(encabezado), columnas[c].titulo, ancho[c]);
-    for (int f = 0; f < total; f++) {
-        filas[f][0] = '\0';
-        for (int c = 0; c < n_columnas; c++) agregar_celda(filas[f], ANCHO_FILA, celdas[f][c], ancho[c]);
+        for (int c = 0; c < n_columnas; c++) agregar_celda(encabezado, sizeof(encabezado), columnas[c].titulo, ancho[c]);
+        for (int f = 0; f < total; f++) {
+            filas[f][0] = '\0';
+            for (int c = 0; c < n_columnas; c++) agregar_celda(filas[f], ANCHO_FILA, celdas[f][c], ancho[c]);
+        }
+        inicio = mostrar_lista(titulo_pantalla, encabezado, filas, total, inicio, si_vacia);
     }
-    mostrar_lista(titulo_pantalla, encabezado, filas, total, empezar_al_final, si_vacia);
 }
 
 /* Datos de apoyo que manda el servidor (seguidos, terminan en id 0). */
@@ -1699,11 +1794,20 @@ static void borrar_ultimo_caracter(char *texto)
  *   - Si el admin eliminó o cambió la cuenta de esta sesión: también ESC
  *     (todas las pantallas regresan hasta la bienvenida).
  */
-static int leer_tecla(wint_t *codigo, int vigilar_servidor)
+/* "fila_banda": desde qué fila dibuja su parte de abajo la función que llama
+ * (pie, mensaje, opciones). Si la ventana cambia de tamaño se restaura lo que
+ * había arriba de esa fila y se regresa KEY_RESIZE para que redibuje lo suyo
+ * (0 = la función redibuja la pantalla completa). */
+static int leer_tecla(wint_t *codigo, int vigilar_servidor, int fila_banda)
 {
     int resultado = ERR;   /* ERR = todavía no hay tecla (getch tiene timeout) */
+    guardar_pantalla();
     while (resultado == ERR && !salida_pedida && !sesion_expulsada && !(vigilar_servidor && !conexion_activa)) {
         resultado = get_wch(codigo);
+        if (resultado == KEY_CODE_YES && *codigo == KEY_RESIZE) {
+            esperar_tamano_minimo();
+            restaurar_pantalla(fila_banda);
+        }
         if (resultado == ERR && vigilar_servidor && conexion_activa && !cliente_servidor_activo())
             conexion_activa = 0;
         if (resultado == ERR && rol_actual != ROL_SIN_SESION && memoria->sesion_cerrada)
@@ -1713,6 +1817,74 @@ static int leer_tecla(wint_t *codigo, int vigilar_servidor)
     if (resultado == OK) return 0;
     *codigo = TECLA_ESC;   /* Ctrl+C, servidor caído o sesión cerrada: se comporta como ESC */
     return 0;
+}
+
+static int es_cambio_de_tamano(int especial, wint_t codigo)
+{
+    return especial && codigo == KEY_RESIZE;
+}
+
+static int pantalla_muy_chica(void)
+{
+    return LINES < MIN_FILAS || COLS < MIN_COLUMNAS;
+}
+
+/* Mientras la terminal mida menos de MIN_COLUMNAS x MIN_FILAS solo se pide
+ * que la agranden. Sale al tener buen tamaño o con Ctrl+C. Si mientras tanto
+ * se cae el servidor o se cierra la sesión, se avisa al agrandar. */
+static void esperar_tamano_minimo(void)
+{
+    while (pantalla_muy_chica() && !salida_pedida) {
+        const char *lineas[3] = { "La ventana es muy pequeña.", "Agrándala a por lo menos", "" };
+        char medida[64];
+        snprintf(medida, sizeof(medida), "%d x %d (ahora: %d x %d)", MIN_COLUMNAS, MIN_FILAS, COLS, LINES);
+        lineas[2] = medida;
+        erase();
+        int primera = LINES / 2 - 1;
+        if (primera < 0) primera = 0;
+        attron(COLOR_PAIR(COLOR_ERROR) | A_BOLD);
+        for (int i = 0; i < 3 && primera + i < LINES; i++) {
+            int ancho = ancho_en_pantalla(lineas[i]);
+            int x = ancho < COLS ? (COLS - ancho) / 2 : 0;
+            char recorte[128] = "";
+            agregar_celda(recorte, sizeof(recorte), lineas[i], COLS - x - 1 > 0 ? COLS - x - 1 : 1);
+            mvprintw(primera + i, x, "%s", recorte);
+        }
+        attroff(COLOR_PAIR(COLOR_ERROR) | A_BOLD);
+        curs_set(0);
+        refresh();
+
+        wint_t codigo;
+        int resultado = get_wch(&codigo);   /* Espera ESPERA_TECLA_MS como máximo */
+        if (resultado == ERR && conexion_activa && !cliente_servidor_activo())
+            conexion_activa = 0;
+        if (resultado == ERR && rol_actual != ROL_SIN_SESION && memoria->sesion_cerrada)
+            sesion_expulsada = 1;
+    }
+}
+
+/* Copia de la pantalla actual, antes de esperar una tecla. */
+static void guardar_pantalla(void)
+{
+    if (!respaldo) return;
+    filas_respaldo = LINES < RESPALDO_FILAS ? LINES : RESPALDO_FILAS;
+    columnas_respaldo = COLS < RESPALDO_COLUMNAS ? COLS : RESPALDO_COLUMNAS;
+    werase(respaldo);
+    copywin(stdscr, respaldo, 0, 0, 0, 0, filas_respaldo - 1, columnas_respaldo - 1, FALSE);
+}
+
+/* Después de cambiar el tamaño: pone otra vez lo que había arriba de
+ * "fila_banda" (medida con el tamaño anterior) y redibuja la barra de arriba
+ * al ancho nuevo. Lo de abajo lo redibuja la función que esperaba la tecla. */
+static void restaurar_pantalla(int fila_banda)
+{
+    erase();
+    int filas = fila_banda < filas_respaldo ? fila_banda : filas_respaldo;
+    if (filas > LINES) filas = LINES;
+    int columnas = columnas_respaldo < COLS ? columnas_respaldo : COLS;
+    if (respaldo && filas > 0 && columnas > 0)
+        copywin(respaldo, stdscr, 0, 0, 0, 0, filas - 1, columnas - 1, FALSE);
+    if (titulo_actual[0] && filas > 3) dibujar_encabezado(titulo_actual);
 }
 
 static int es_enter(int especial, wint_t codigo)
