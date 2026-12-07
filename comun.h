@@ -32,7 +32,7 @@
 #define TAM_USUARIO   32         /* Nombre de cuenta */
 #define TAM_CLAVE     64         /* Contraseña en texto (solo viaja, nunca se guarda) */
 #define TAM_HASH      128        /* Contraseña protegida con crypt() */
-#define TAM_MENSAJE   200        /* Mensaje de respuesta del servidor */
+#define TAM_MENSAJE   1024       /* Mensaje de respuesta del servidor (puede listar varios errores) */
 #define LONGITUD_TOKEN 8         /* Caracteres del token para activar una cuenta */
 #define TAM_TOKEN     (LONGITUD_TOKEN + 1)
 #define TAM_TOKEN_VISIBLE (LONGITUD_TOKEN + 2)   /* Con guion en medio: "K7QM-4XPA" */
@@ -100,6 +100,11 @@ int convertir_entero(const char *texto, int *resultado);
 int solo_letras(const char *texto);
 int texto_descriptivo_valido(const char *texto, int permitir_vacio);
 int identificador_valido(const char *texto);
+/* ALUMNO, DOCENTE y EGRESADO se identifican con boleta / No. de empleado. */
+int tipo_usa_boleta(int tipo_propietario);
+/* Boleta: exactamente 10 dígitos que empiezan con "20"; los primeros 4 son
+ * el año de ingreso y no pueden ser un año futuro. */
+int boleta_valida(const char *texto);
 int telefono_valido(const char *texto);
 int correo_valido(const char *texto);
 int placa_valida(const char *texto);
@@ -107,10 +112,18 @@ int requiere_placa(int tipo_vehiculo);
 int nombre_usuario_valido(const char *nombre);
 int contrasena_cumple_requisitos(const char *clave);
 
-/* --- Validaciones completas: devuelven NULL si todo está bien,
- *     o un mensaje que explica el PRIMER error encontrado. --- */
+/* --- Validaciones completas: devuelven NULL si todo está bien, o un texto
+ *     con TODOS los errores, uno por línea, diciendo qué está mal:
+ *         Corrige estos 2 datos:
+ *         - Boleta / No. de empleado: tiene 9 dígitos y deben ser 10 (ej. 2023630145).
+ *         - Correo: le falta la @ (ej. nombre@ipn.mx, o déjalo vacío).
+ *     El texto se reemplaza en la siguiente llamada del mismo hilo. --- */
 const char *error_en_propietario(const Propietario *p);
 const char *error_en_vehiculo(const Vehiculo *v);
+const char *error_en_boleta(int tipo_propietario, const char *identificador);   /* tipo < 0: sin reglas de boleta */
+const char *error_en_contrasena(const char *clave);
+const char *error_en_nombre_usuario(const char *nombre);
+const char *error_en_token(const char *escrito);
 
 /* --- Seguridad: pone '\0' al final de cada texto de la estructura.
  *     El servidor lo usa con los datos que llegan del cliente por si

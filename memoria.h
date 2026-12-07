@@ -29,17 +29,16 @@
 
 /* ===================== Nombres y límites ===================== */
 
-/* El "_v3" cambia cada vez que cambia la estructura Memoria, para que un
+/* El "_v5" cambia cada vez que cambia la estructura Memoria, para que un
  * cliente de otra versión no se conecte a este servidor por error. */
-#define NOMBRE_CONTROL       "/cv_control_v3"
-#define SEM_CONTROL_LOCK     "/cv_control_lock_v3"
-#define SEM_NUEVO_CLIENTE    "/cv_nuevo_cliente_v3"
+#define NOMBRE_CONTROL       "/cv_control_v5"
+#define SEM_CONTROL_LOCK     "/cv_control_lock_v5"
+#define SEM_NUEVO_CLIENTE    "/cv_nuevo_cliente_v5"
 #define MAX_CLIENTES         16
 #define TAM_NOMBRE_IPC       64
 
 /* ===================== Operaciones que el cliente puede pedir ===================== */
 
-#define ALTA_PROPIETARIO         1
 #define LISTA_PROPIETARIOS       2
 #define BUSCAR_PROPIETARIO       3
 #define ALTA_VEHICULO            4
@@ -60,6 +59,12 @@
 #define ACTUALIZAR_DATOS_PERFIL 19
 #define CONSULTAR_TOKEN         20   /* Admin: ver qué cuenta pendiente tiene ese token */
 #define VALIDAR_CUENTA          21   /* Admin: activar o rechazar esa cuenta */
+#define ELIMINAR_PROPIETARIO    22   /* Admin: borra al propietario, su cuenta y sus vehículos */
+
+/* Valores de "aprobar" en VALIDAR_CUENTA */
+#define RECHAZAR_SOLO_CUENTA    0    /* Se borra la cuenta; los datos se quedan */
+#define APROBAR_CUENTA          1
+#define RECHAZAR_CON_DATOS      2    /* Se borran la cuenta y los datos (si no tiene vehículos) */
 
 /* ===================== Roles y estados ===================== */
 
@@ -102,7 +107,7 @@ typedef struct {
     char token[TAM_TOKEN];                /* CONSULTAR_TOKEN / VALIDAR_CUENTA; y respuesta
                                              de CREAR_USUARIO e INICIAR_SESION si la cuenta
                                              queda pendiente */
-    int aprobar;                          /* VALIDAR_CUENTA: 1 = activar, 0 = rechazar */
+    int aprobar;                          /* VALIDAR_CUENTA: APROBAR_CUENTA, RECHAZAR_... */
     Usuario usuarios[MAX_REGISTROS];      /* Respuesta de LISTA_USUARIOS */
     Movimiento movimiento;
     Movimiento movimientos[MAX_REGISTROS];/* Respuesta de LISTA_MOVIMIENTOS */
@@ -110,10 +115,16 @@ typedef struct {
     /* --- Lo que contesta el servidor --- */
     int correcto;                         /* 1 = éxito, 0 = error */
     char mensaje[TAM_MENSAJE];            /* Texto para mostrar al usuario */
-    int total;                            /* Cuántos elementos tiene la lista */
-    /* En LISTA_VEHICULOS, propietarios[id - 1] guarda al propietario con ese id
-     * (para poder mostrar el nombre del dueño de cada vehículo). En las demás
-     * operaciones la lista va seguida: propietarios[0..total-1]. */
+    int total;                            /* Cuántos elementos tiene la lista. En
+                                             VALIDAR_PROPIETARIO: 1 si la boleta ya está
+                                             registrada y solo falta crear su cuenta */
+    _Atomic int sesion_cerrada;           /* El servidor pone 1 cuando el admin elimina o
+                                             cambia la cuenta con la que se inició sesión */
+    /* LISTA_PROPIETARIOS y BUSCAR_PROPIETARIO: propietarios[0..total-1].
+     * LISTA_VEHICULOS, LISTA_MOVIMIENTOS y LISTA_USUARIOS además mandan "datos de
+     * apoyo" para mostrar nombres: los propietarios (y en LISTA_MOVIMIENTOS
+     * también los vehículos) van seguidos y la lista termina en el primer
+     * registro con id 0. */
     Propietario propietarios[MAX_REGISTROS];
     Vehiculo vehiculos[MAX_REGISTROS];
 } Memoria;

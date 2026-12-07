@@ -8,9 +8,17 @@ pruebas/prueba_servidor
 *.o
 
 # Datos que crea el servidor (no se entregan)
+propietarios.txt
+vehiculos.txt
+usuarios.txt
+movimientos.txt
+*.tmp
 *.dat
 
 # Bitacora
 *.log
 
 .vscode
+
+# Cuentas de prueba (con contraseña)
+usuarios_de_prueba.txt

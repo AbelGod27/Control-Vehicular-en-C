@@ -85,12 +85,15 @@ int esperar_semaforo(sem_t *semaforo, int timeout_ms)
         limite.tv_sec++;
         limite.tv_nsec -= 1000000000L;
     }
-    for (;;) {
-        if (sem_timedwait(semaforo, &limite) == 0) return 1;
-        if (errno == EINTR) continue;          /* Lo interrumpió una señal: reintentar */
-        if (errno == ETIMEDOUT) return 0;
-        return -1;
-    }
+    /* Se reintenta SOLO si una señal interrumpió la espera. El límite es una
+     * hora fija, así que los reintentos también terminan en ese momento. */
+    int resultado;
+    do {
+        resultado = sem_timedwait(semaforo, &limite);
+    } while (resultado == -1 && errno == EINTR);
+
+    if (resultado == 0) return 1;
+    return errno == ETIMEDOUT ? 0 : -1;
 }
 
 static void cerrar_semaforo(sem_t **semaforo)

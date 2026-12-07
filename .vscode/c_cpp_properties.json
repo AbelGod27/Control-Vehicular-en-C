@@ -1,6 +1,21 @@
 {
   "configurations": [
     {
+      "name": "Linux",
+      "includePath": [
+        "${workspaceFolder}/**"
+      ],
+      "defines": [
+        "_GNU_SOURCE"
+      ],
+      "compilerPath": "/usr/bin/gcc",
+      "cStandard": "c11",
+      "intelliSenseMode": "linux-gcc-x64",
+      "compilerArgs": [
+        "-pthread"
+      ]
+    },
+    {
       "name": "windows-gcc-x64",
       "includePath": [
         "${workspaceFolder}/**"
@@ -11,6 +26,9 @@
       "intelliSenseMode": "windows-gcc-x64",
       "compilerArgs": [
         ""
+      ],
+      "defines": [
+        "_GNU_SOURCE"
       ]
     }
   ],

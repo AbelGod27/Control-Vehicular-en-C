@@ -203,3 +203,202 @@ Detalles:
 - Como cambió la estructura `Memoria`, los nombres de IPC pasaron de `_v2` a `_v3`: un cliente
   de la versión anterior no se puede conectar a este servidor por error.
 - La prueba automática tiene 15 casos nuevos para este flujo (41 en total).
+
+---
+
+## 6. Formato de boleta
+
+- **ALUMNO, DOCENTE y EGRESADO** deben capturar una boleta / No. de empleado de **exactamente
+  10 dígitos que empiece con `20`**. Los primeros 4 dígitos son el año de ingreso y **no pueden
+  ser un año futuro** (`2099...` se rechaza). Ejemplo: `2023630145`. Si no, el formulario dice:
+  *"Boleta / No. de empleado: 10 dígitos; los 4 primeros son el año de ingreso (ej. 2023630145)."*
+- PAAE, DIRECTIVO, VISITANTE y PROVEEDOR siguen igual: 3 o más letras o números.
+- La regla está en `comun.c` (`tipo_usa_boleta`, `boleta_valida`), así cliente y servidor revisan igual.
+- Los propietarios ya guardados con otro formato no se borran ni se cambian solos, pero para
+  modificarlos hay que corregirles la boleta.
+- La prueba automática tiene 4 casos nuevos para esto.
+
+---
+
+## 7. Iniciar sesión con la boleta y una cuenta por propietario
+
+- **Se inicia sesión con la boleta** / No. de empleado / INE, sin importar mayúsculas. El
+  nombre de usuario desapareció para los usuarios: su cuenta se llama igual que su boleta.
+  Los administradores siguen entrando con su nombre (por ejemplo `admin`).
+- **Cada propietario tiene una sola cuenta** (activa o pendiente). Crear cuenta ya avisa en el
+  paso 1 si esa boleta ya tiene una: *"Si no la creaste tú, acude al administrador."*
+- Crear cuenta ahora tiene 2 pasos: boleta y contraseña.
+- En *Mi perfil*, un usuario solo puede cambiar su contraseña. El admin puede cambiar también
+  su nombre.
+- *Modificar cuenta* (admin): para una cuenta de usuario se elige el propietario por boleta y
+  la cuenta toma esa boleta como nombre; no deja ligarla a un propietario que ya tiene otra.
+- Si el admin corrige la boleta de un propietario, su cuenta se renombra sola y desde ese
+  momento entra con la boleta nueva.
+- **Datos existentes:** al iniciar, el servidor ajusta `usuarios.dat` y avisa en la terminal:
+  si un propietario tiene varias cuentas conserva la primera activa (o la primera pendiente si
+  no hay activas) y elimina las demás; las cuentas de usuario pasan a llamarse como su boleta.
+- El token de activación sigue siendo aleatorio: la boleta no sirve como token porque no es
+  secreta (cualquiera que la conozca podría hacerse pasar por su dueño).
+- La prueba automática tiene 54 casos en total.
+
+---
+
+## 8. El usuario escribe sus datos y el administrador los valida
+
+- **Crear cuenta** (en "Bienvenido") ya no necesita que el admin registre antes al propietario.
+  Tiene 3 pasos:
+  1. Tipo y boleta. Se revisa el formato y que nadie haya registrado esa boleta.
+  2. Datos personales: nombre, apellidos, teléfono, correo y escuela.
+  3. Contraseña.
+- El servidor guarda los datos y una cuenta **pendiente** con su token. Mientras esté pendiente,
+  no se le pueden registrar vehículos.
+- En *Gestión de cuentas → Validar cuenta con token*, el admin ve **todos** los datos que
+  escribió la persona y los compara con su credencial:
+  - *Validar datos y activar la cuenta*: queda activa y ya puede iniciar sesión.
+  - *Rechazar*: se borran la cuenta y los datos que escribió (si no tienen vehículos).
+- Si alguien intenta registrar una boleta que ya existe, se le pide acudir al administrador.
+- *Gestión de cuentas → Crear cuenta* (admin) sigue sirviendo para los propietarios que el
+  admin registró él mismo: pide boleta y contraseña, y la cuenta queda activa de una vez.
+- Si el admin necesita corregir algún dato después de validar, usa *Propietarios → Modificar*.
+- La prueba automática tenía 65 casos en ese momento.
+
+---
+
+## 9. Datos en archivos de texto y contraseña `admin`
+
+- Los datos ahora se guardan en **archivos de texto**: `propietarios.txt`, `vehiculos.txt`,
+  `usuarios.txt` y `movimientos.txt`. Antes eran `.dat` binarios.
+  - Una línea por registro y los campos separados por `|`.
+  - La primera línea (`# id|tipo|...`) dice qué es cada columna.
+  - Si un texto trae `|`, `\` o un salto de línea, se guarda como `\|`, `\\` o `\n`.
+  - Si una línea está dañada (faltan campos, un número no es número, un texto es demasiado
+    largo), el servidor no lee el archivo y avisa, igual que antes con los `.dat`.
+  - Se siguen reescribiendo con un archivo temporal + `rename`, así un error no borra datos.
+- **Conversión automática:** si al iniciar existen los `.dat` y todavía no los `.txt`, el
+  servidor los convierte (incluye los formatos viejos de `usuarios.dat`) y borra cada `.dat`
+  ya convertido. Si la conversión falla, el servidor no arranca y ese `.dat` queda intacto.
+- **Contraseña del administrador:** ahora es `admin`. Se usa al crear la cuenta por primera
+  vez, y también al convertir un `usuarios.dat` existente: la cuenta `admin` pasa a tener esa
+  contraseña una sola vez, y las demás cuentas conservan la suya. Como `admin` no cumple los
+  requisitos de contraseña, conviene cambiarla en *Mi perfil*.
+- `.gitignore` ignora los `.txt` de datos y los `.tmp`.
+
+---
+
+## 10. Solo el usuario se registra
+
+Como cada persona registra sus datos al crear su cuenta, el administrador ya no registra:
+
+- Se quitó *Propietarios → Registrar propietario*. Quedan *Ver* y *Modificar*.
+- Se quitó *Gestión de cuentas → Crear cuenta*. Quedan *Validar cuenta con token*, *Ver*,
+  *Modificar* y *Eliminar*.
+- En el servidor se quitó la operación `ALTA_PROPIETARIO`. `CREAR_USUARIO` solo se acepta sin
+  sesión; si la pide el admin, responde: *"Cada persona crea su cuenta desde "Crear cuenta",
+  sin iniciar sesión"*.
+- El admin sigue registrando vehículos y entradas/salidas, pero solo para propietarios ya
+  validados.
+- La prueba automática se reescribió: todos los propietarios entran por registro propio y
+  validación con token. Tiene 58 casos.
+
+---
+
+## 11. Reclamar un registro, eliminar propietarios y cierre de sesión forzado
+
+- **Reclamar un registro sin cuenta:** si la boleta ya está registrada (por ejemplo, la registró
+  el admin en una versión anterior) y no tiene cuenta, *Crear cuenta* solo pide la contraseña.
+  La cuenta queda pendiente y ligada a esos datos (no se guardan datos nuevos). El admin la
+  valida con el token como cualquier otra.
+- **Rechazar una solicitud** ahora tiene dos formas:
+  - *Borrar la cuenta y también los datos*: para solicitudes falsas o equivocadas.
+  - *Borrar solo la cuenta*: los datos se quedan y la persona correcta puede reclamarlos.
+- **Eliminar propietario** (*Propietarios → Eliminar*, operación `ELIMINAR_PROPIETARIO`): borra
+  al propietario, su cuenta y sus vehículos. El historial de entradas y salidas se conserva.
+- **Cierre de sesión forzado:** si el admin elimina o cambia una cuenta (la borra, le cambia el
+  rol, el propietario o la boleta) mientras esa persona está conectada, el servidor le avisa a
+  su cliente. El cliente muestra *"El administrador eliminó o cambió tu cuenta. Se cerró tu
+  sesión."* y regresa a "Bienvenido".
+  - El servidor guarda la sesión de cada cliente conectado en `sesiones_abiertas` (con su
+    propio mutex) y, después de cada cambio que hace un admin, revisa cuáles ya no son válidas.
+  - El aviso viaja en el campo nuevo `Memoria.sesion_cerrada`; el cliente lo revisa mientras
+    espera teclas, cada medio segundo.
+  - Como cambió la estructura `Memoria`, los nombres de IPC pasaron a `_v4`: hay que compilar
+    servidor y cliente juntos.
+- La prueba automática tiene 71 casos. Uno abre un segundo cliente con `fork` para comprobar
+  que su sesión se cierra cuando el admin elimina su cuenta.
+
+---
+
+## 12. Mensajes de error que dicen exactamente qué está mal
+
+Antes, cada formulario mostraba solo el **primer** error, con un mensaje general
+(por ejemplo *"Correo: formato no válido"*). Ahora muestra **todos** los errores juntos y,
+en cada uno, **qué** está mal:
+
+```
+Corrige estos 3 datos:
+- Nombre: tiene "0"; usa solo letras, espacios, guion o apóstrofo.
+- Teléfono: tiene "-"; solo lleva números (o déjalo vacío).
+- Correo: le falta la @ (ej. nombre@ipn.mx, o déjalo vacío).
+```
+
+- **Datos de propietario y vehículo:** dice el carácter que no se permite, cuántos dígitos
+  tiene la boleta o el teléfono y cuántos deben ser, o qué le falta al correo (la @, el
+  nombre antes de la @, el punto del dominio...).
+- **Boleta:** distingue si tiene letras, si le faltan o sobran dígitos, si no empieza con 20 o
+  si el año todavía no llega.
+- **Contraseña:** dice cuántos caracteres tiene y qué le falta (mayúscula, minúscula, número o
+  símbolo), todo en una línea.
+- **Nombre de usuario y token:** dicen qué carácter sobra o cuántos caracteres faltan. En el
+  token se avisa que no se usan 0, O, 1, I ni L.
+- **IDs, año, placa:** repiten lo que se escribió, por ejemplo *"ID: "abc" no es un ID
+  válido"*, o *"No existe un propietario con el ID 7"*.
+- Cliente y servidor usan las mismas funciones (`comun.c`): `error_en_propietario`,
+  `error_en_vehiculo`, `error_en_boleta`, `error_en_contrasena`, `error_en_nombre_usuario`
+  y `error_en_token`.
+- El cliente muestra los mensajes de varias líneas completos y los parte si no caben en el
+  ancho de la terminal. En la bitácora del servidor se guardan en una sola línea.
+- `TAM_MENSAJE` pasó de 200 a 1024 para que quepan varios errores. Como cambió `Memoria`,
+  los nombres de IPC pasaron a `_v5`.
+- Se quitó otro `for` sin condición en `etiquetas_dominio_validas` (comun.c).
+- La prueba automática tiene 72 casos. Uno revisa que, con 3 datos mal, se listen los 3 con
+  su motivo.
+
+---
+
+## 13. Interfaz: tablas que se ajustan y pantallas nuevas
+
+- **Tablas al ancho de la terminal:** todas las listas usan `mostrar_tabla` (cliente.c).
+  - Cada columna mide lo que su texto más largo. Si no cabe todo, se recortan primero las
+    columnas más anchas, sin bajar de un mínimo.
+  - En una terminal ancha se ve todo completo; en una de 80 columnas ya no se sale nada por la
+    derecha.
+  - En *Mis vehículos* el usuario ya no ve la columna DUEÑO, porque siempre es él.
+  - *Ver propietarios* ahora también muestra el correo.
+- **Vehículos dentro ahora** (*Control de acceso*): lista los vehículos cuyo último movimiento
+  fue una entrada, con tipo, marca, color, dueño y hora de entrada, ordenados por hora.
+- **Historial más completo:** muestra el tipo y el dueño de cada vehículo. Antes de mostrarlo
+  pide una placa (o parte de ella) para filtrar; vacío muestra todo.
+- **Ver cuentas** muestra el nombre del propietario en lugar de su número de ID.
+- **Entrada o salida rechazada** dice por qué y desde cuándo:
+  - *"El vehículo MT-77A ya está dentro: entró el 2026-12-07 14:22:03 y no tiene salida
+    registrada."*
+  - *"... no está dentro: su última salida fue el ..."*
+  - *"... nunca ha registrado una entrada."*
+- **Servidor:** `LISTA_MOVIMIENTOS` y `LISTA_USUARIOS` también mandan "datos de apoyo"
+  (propietarios y vehículos) para mostrar nombres. Esos datos van seguidos y terminan en el
+  primer registro con `id` 0.
+  - Antes el cliente buscaba al dueño en la posición `id - 1`, y eso fallaba con ID mayores a
+    200 (puede pasar al borrar y volver a registrar).
+- La prueba automática tiene 74 casos.
+- **Pie de pantalla que no se corta:** las instrucciones de abajo usan `pie()`, que pone el
+  texto completo si cabe y, si no, una versión corta. Por ejemplo, en una terminal de 80
+  columnas los formularios dicen *"TAB: otro campo   ENTER: siguiente / GUARDAR   ESC:
+  cancelar"*.
+- **Sin nombre repetido:** el panel dice *"Panel de ADMINISTRADOR"*; el nombre de la sesión
+  sale solo en la barra de arriba.
+- **Confirmar con contexto:** las preguntas Sí/No aparecen abajo, debajo de una línea, sin
+  borrar lo que hay en pantalla. *Eliminar propietario* ya no pide una tecla antes de
+  confirmar: la pregunta sale debajo de sus datos.
+- **Ver cuentas** muestra el ID del propietario (columna *ID PROP.*) además de su nombre.
+- Se partieron en dos renglones dos textos que no cabían en 80 columnas.
+

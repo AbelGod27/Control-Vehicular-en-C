@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <wchar.h>
 #include "memoria.h"
 
@@ -49,7 +50,9 @@
 
 #define TECLA_ESC       27
 #define TECLA_CTRL_U    21
-#define ANCHO_FILA      256      /* Bytes por fila en las tablas */
+#define ANCHO_FILA      1024     /* Bytes por fila en las tablas (UTF-8, terminales anchas) */
+#define MAX_COLUMNAS    8        /* Columnas máximas de una tabla */
+#define TAM_CELDA       128      /* Bytes por celda */
 #define ESPERA_TECLA_MS 500      /* Cada cuánto se revisa si el servidor sigue vivo */
 #define ESPERA_RESPUESTA_S 15    /* Segundos máximos esperando al servidor */
 
@@ -59,6 +62,16 @@ static int rol_actual = ROL_SIN_SESION;
 static int conexion_activa = 1;                  /* 0 cuando el servidor deja de responder */
 static char usuario_actual[TAM_USUARIO];
 static volatile sig_atomic_t salida_pedida = 0;  /* 1 al presionar Ctrl+C */
+static int sesion_expulsada = 0;                 /* 1 si el admin eliminó o cambió la cuenta en uso */
+
+/* Una columna de tabla: su título y el ancho mínimo al que se puede recortar. */
+typedef struct {
+    const char *titulo;
+    int minimo;
+} Columna;
+
+/* Celdas de la tabla que se está armando (ver mostrar_tabla). */
+static char celdas[MAX_REGISTROS][MAX_COLUMNAS][TAM_CELDA];
 
 /* Un campo de un formulario: texto que se muestra, dónde se guarda y tamaño máximo. */
 typedef struct {
@@ -91,9 +104,9 @@ static int  pedir_contrasena_nueva(int fila, char clave[TAM_CLAVE], int permitir
 static void mostrar_token(const char *cuenta, const char *token, int recien_creada);
 
 /* 6. Propietarios */
-static void registrar_propietario(void);
 static void ver_propietarios(void);
 static void modificar_propietario(void);
+static void eliminar_propietario(void);
 static int  pedir_propietario_por_id(Propietario *encontrado);
 static int  buscar_propietario_por_identificador(const char *identificador, Propietario *encontrado, char mensaje[TAM_MENSAJE]);
 
@@ -106,6 +119,7 @@ static int  capturar_datos_vehiculo(const char *titulo_formulario, Vehiculo *v, 
 /* 8. Control de acceso */
 static void registrar_movimiento(int tipo);
 static void ver_historial(void);
+static void ver_vehiculos_dentro(void);
 
 /* 9. Mi perfil */
 static void ver_mi_perfil(void);
@@ -127,7 +141,9 @@ static int  total_recibido(void);
 /* 12. Interfaz */
 static void titulo(const char *texto);
 static int  mostrar_resultado(int correcto, const char *texto);
+static int  dibujar_mensaje(int fila, int ultima_fila, const char *texto, int dibujar);
 static int  confirmar(const char *pregunta);
+static void pie(const char *largo, const char *corto);
 static int  menu(const char *nombre, const char *opciones[], int n);
 static int  elegir_opcion(int fila, const char *etiqueta, const char *opciones[], int n, int inicial);
 static int  leer_texto(int fila, const char *etiqueta, char *destino, int maximo);
@@ -137,6 +153,12 @@ static int  capturar_formulario(const char *titulo_formulario, CampoFormulario c
 static void mostrar_lista(const char *titulo_pantalla, const char *encabezado,
                           char filas[][ANCHO_FILA], int total, int empezar_al_final, const char *si_vacia);
 static void agregar_celda(char *fila, size_t capacidad, const char *texto, int ancho);
+static void mostrar_tabla(const char *titulo_pantalla, const Columna columnas[], int n_columnas,
+                          int total, int empezar_al_final, const char *si_vacia);
+static void celda(int fila, int columna, const char *texto);
+static const Propietario *propietario_de_apoyo(int id);
+static const Vehiculo *vehiculo_de_apoyo(int id);
+static void nombre_de_propietario(int id, char *destino, size_t capacidad);
 static int  ancho_en_pantalla(const char *texto);
 static void agregar_caracter(char *destino, int maximo, wint_t caracter);
 static void borrar_ultimo_caracter(char *texto);
@@ -198,7 +220,7 @@ static void pedir_salida(int senal)
 
 static void menu_bienvenida(void)
 {
-    const char *opciones[] = { "Iniciar sesión", "Crear cuenta (si ya estás registrado como propietario)", "Salir" };
+    const char *opciones[] = { "Iniciar sesión", "Crear cuenta (registra tus datos)", "Salir" };
     while (conexion_activa && !salida_pedida) {
         int opcion = menu("Bienvenido", opciones, 3);
         if (opcion == 0) {
@@ -206,6 +228,12 @@ static void menu_bienvenida(void)
             if (rol_actual == ROL_ADMIN) panel_administrador();
             else panel_usuario();
             if (conexion_activa) cerrar_sesion();
+            if (sesion_expulsada && conexion_activa && !salida_pedida) {
+                sesion_expulsada = 0;
+                titulo("Sesión cerrada");
+                mostrar_resultado(0, "El administrador eliminó o cambió tu cuenta. Se cerró tu sesión.");
+            }
+            sesion_expulsada = 0;
         } else if (opcion == 1) {
             crear_cuenta();
         } else if (!conexion_activa || salida_pedida || confirmar("¿Salir del programa?")) {
@@ -218,17 +246,17 @@ static void panel_administrador(void)
 {
     const char *opciones[] = { "Propietarios", "Vehículos", "Control de acceso (entradas y salidas)",
                                "Gestión de cuentas", "Mi perfil", "Cerrar sesión" };
-    char nombre[TAM_USUARIO + 48];
+    /* El nombre de la sesión ya aparece en la barra de arriba (titulo) */
     while (conexion_activa && !salida_pedida) {
-        snprintf(nombre, sizeof(nombre), "Panel de ADMINISTRADOR  (%s)", usuario_actual);
-        switch (menu(nombre, opciones, 6)) {
+        if (sesion_expulsada) return;
+        switch (menu("Panel de ADMINISTRADOR", opciones, 6)) {
         case 0: menu_propietarios(); break;
         case 1: menu_vehiculos(); break;
         case 2: menu_control_acceso(); break;
         case 3: menu_gestion_cuentas(); break;
         case 4: menu_mi_perfil(); break;
         default:
-            if (!conexion_activa || salida_pedida || confirmar("¿Cerrar sesión?")) return;
+            if (!conexion_activa || salida_pedida || sesion_expulsada || confirmar("¿Cerrar sesión?")) return;
         }
     }
 }
@@ -236,26 +264,27 @@ static void panel_administrador(void)
 static void panel_usuario(void)
 {
     const char *opciones[] = { "Mis vehículos", "Mi perfil", "Cerrar sesión" };
-    char nombre[TAM_USUARIO + 48];
     while (conexion_activa && !salida_pedida) {
-        snprintf(nombre, sizeof(nombre), "Panel de USUARIO  (%s)", usuario_actual);
-        switch (menu(nombre, opciones, 3)) {
+        if (sesion_expulsada) return;
+        switch (menu("Panel de USUARIO", opciones, 3)) {
         case 0: ver_vehiculos(); break;
         case 1: menu_mi_perfil(); break;
         default:
-            if (!conexion_activa || salida_pedida || confirmar("¿Cerrar sesión?")) return;
+            if (!conexion_activa || salida_pedida || sesion_expulsada || confirmar("¿Cerrar sesión?")) return;
         }
     }
 }
 
 static void menu_propietarios(void)
 {
-    const char *opciones[] = { "Registrar propietario", "Ver propietarios", "Modificar propietario", "Regresar" };
+    /* Cada persona registra sus datos al crear su cuenta; el admin los valida,
+     * los consulta y los corrige. */
+    const char *opciones[] = { "Ver propietarios", "Modificar propietario", "Eliminar propietario", "Regresar" };
     int opcion;
     while ((opcion = menu("Propietarios", opciones, 4)) != 3) {
-        if (opcion == 0) registrar_propietario();
-        else if (opcion == 1) ver_propietarios();
-        else modificar_propietario();
+        if (opcion == 0) ver_propietarios();
+        else if (opcion == 1) modificar_propietario();
+        else eliminar_propietario();
     }
 }
 
@@ -272,11 +301,13 @@ static void menu_vehiculos(void)
 
 static void menu_control_acceso(void)
 {
-    const char *opciones[] = { "Registrar entrada", "Registrar salida", "Ver historial", "Regresar" };
+    const char *opciones[] = { "Registrar entrada", "Registrar salida", "Vehículos dentro ahora",
+                               "Ver historial", "Regresar" };
     int opcion;
-    while ((opcion = menu("Control de acceso", opciones, 4)) != 3) {
+    while ((opcion = menu("Control de acceso", opciones, 5)) != 4) {
         if (opcion == 0) registrar_movimiento(MOVIMIENTO_ENTRADA);
         else if (opcion == 1) registrar_movimiento(MOVIMIENTO_SALIDA);
+        else if (opcion == 2) ver_vehiculos_dentro();
         else ver_historial();
     }
 }
@@ -285,7 +316,7 @@ static void menu_mi_perfil(void)
 {
     if (rol_actual == ROL_USUARIO) {
         const char *opciones[] = { "Ver mi información", "Modificar mis datos personales",
-                                   "Cambiar usuario o contraseña", "Regresar" };
+                                   "Cambiar contraseña", "Regresar" };
         int opcion;
         while ((opcion = menu("Mi perfil", opciones, 4)) != 3) {
             if (opcion == 0) ver_mi_perfil();
@@ -304,14 +335,13 @@ static void menu_mi_perfil(void)
 
 static void menu_gestion_cuentas(void)
 {
-    const char *opciones[] = { "Validar cuenta con token", "Crear cuenta", "Ver cuentas",
+    const char *opciones[] = { "Validar cuenta con token", "Ver cuentas",
                                "Modificar cuenta", "Eliminar cuenta", "Regresar" };
     int opcion;
-    while ((opcion = menu("Gestión de cuentas", opciones, 6)) != 5) {
+    while ((opcion = menu("Gestión de cuentas", opciones, 5)) != 4) {
         if (opcion == 0) validar_cuenta_con_token();
-        else if (opcion == 1) crear_cuenta();
-        else if (opcion == 2) ver_cuentas();
-        else if (opcion == 3) modificar_cuenta();
+        else if (opcion == 1) ver_cuentas();
+        else if (opcion == 2) modificar_cuenta();
         else eliminar_cuenta();
     }
 }
@@ -323,8 +353,10 @@ static int iniciar_sesion(void)
 {
     char usuario[TAM_USUARIO] = {0}, contrasena[TAM_CLAVE] = {0}, mensaje[TAM_MENSAJE];
     titulo("Iniciar sesión");
-    if (!leer_texto(5, "Usuario", usuario, (int)sizeof(usuario) - 1)) return 0;
-    if (!leer_contrasena(7, "Contraseña", contrasena, (int)sizeof(contrasena) - 1)) return 0;
+    mvprintw(5, 3, "Usuarios: escribe tu boleta / No. de empleado / INE.");
+    mvprintw(6, 3, "Administradores: escribe tu nombre de usuario.");
+    if (!leer_texto(8, "Boleta o usuario", usuario, (int)sizeof(usuario) - 1)) return 0;
+    if (!leer_contrasena(10, "Contraseña", contrasena, (int)sizeof(contrasena) - 1)) return 0;
 
     snprintf(memoria->usuario, sizeof(memoria->usuario), "%s", usuario);
     snprintf(memoria->contrasena, sizeof(memoria->contrasena), "%s", contrasena);
@@ -334,8 +366,8 @@ static int iniciar_sesion(void)
     memset(memoria->contrasena, 0, sizeof(memoria->contrasena));
 
     rol_actual = correcto ? memoria->rol : ROL_SIN_SESION;
-    if (correcto) snprintf(usuario_actual, sizeof(usuario_actual), "%s", usuario);
-    else if (conexion_activa && memoria->token[0]) mostrar_token(usuario, memoria->token, 0);   /* Cuenta pendiente */
+    if (correcto) snprintf(usuario_actual, sizeof(usuario_actual), "%s", memoria->usuario);
+    else if (conexion_activa && memoria->token[0]) mostrar_token(memoria->usuario, memoria->token, 0);   /* Cuenta pendiente */
     else mostrar_resultado(0, mensaje);   /* Si entró, va directo al panel */
     return correcto;
 }
@@ -347,61 +379,83 @@ static void cerrar_sesion(void)
     usuario_actual[0] = '\0';
 }
 
-/* Crea una cuenta de USUARIO ligada a un propietario ya registrado.
- * La usan las personas sin sesión (la cuenta queda pendiente hasta que el
- * administrador la active con el token) y también el administrador
- * (la cuenta queda activa de una vez). */
+/* Sin sesión: la persona registra sus datos y crea su cuenta, que queda
+ * pendiente hasta que el administrador la valida con el token. Si su boleta
+ * ya estaba registrada (sin cuenta), solo crea su contraseña. */
 static void crear_cuenta(void)
 {
-    char identificador[TAM_IDENT] = {0}, mensaje[TAM_MENSAJE];
-    char nombre[TAM_USUARIO] = {0}, clave[TAM_CLAVE] = {0};
+    Propietario p;
+    char mensaje[TAM_MENSAJE], clave[TAM_CLAVE] = {0};
+    memset(&p, 0, sizeof(p));
 
-    /* Paso 1: el propietario debe existir */
-    while (1) {
-        titulo("Crear cuenta  -  Paso 1 de 3: propietario");
-        mvprintw(5, 3, "La cuenta se liga a un propietario que el administrador ya registró.");
-        if (!leer_texto(7, "Boleta / No. de empleado / INE", identificador, TAM_IDENT - 1)) return;
-        if (!identificador_valido(identificador)) {
-            if (mostrar_resultado(0, "Escribe al menos 3 letras o números, sin espacios.")) return;
-            continue;
-        }
+    /* Paso 1: tipo y boleta (con formato correcto y sin cuenta todavía) */
+    int verificado = 0, ya_registrada = 0;
+    while (!verificado && conexion_activa && !salida_pedida) {
+        titulo("Crear cuenta  -  Paso 1 de 3: boleta");
+        mvprintw(4, 3, "Con esta boleta iniciarás sesión. Cada persona tiene una sola cuenta.");
+        int tipo = elegir_opcion(6, "Tipo de propietario", tipos_propietario, NUM_TIPOS_PROPIETARIO, p.tipo);
+        if (tipo < 0) return;
+        p.tipo = tipo;
+        if (!leer_texto(8, "Boleta / No. de empleado / INE", p.identificador, TAM_IDENT - 1)) return;
         memset(&memoria->propietario, 0, sizeof(memoria->propietario));
-        snprintf(memoria->propietario.identificador, sizeof(memoria->propietario.identificador), "%s", identificador);
-        if (solicitar(VALIDAR_PROPIETARIO, mensaje)) break;
-        if (mostrar_resultado(0, mensaje) || !conexion_activa) return;
+        memoria->propietario.tipo = p.tipo;
+        snprintf(memoria->propietario.identificador, sizeof(memoria->propietario.identificador), "%s", p.identificador);
+        if (solicitar(VALIDAR_PROPIETARIO, mensaje)) {
+            verificado = 1;
+            ya_registrada = memoria->total == 1;
+        } else if (mostrar_resultado(0, mensaje) || !conexion_activa) {
+            return;
+        }
+    }
+    if (!verificado) return;
+
+    if (ya_registrada) {   /* Sus datos ya están: solo falta la contraseña */
+        titulo("Crear cuenta  -  Paso 2 de 2: contraseña");
+        mvprintw(4, 3, "Tu boleta ya está registrada: solo falta tu contraseña.");
+        mvprintw(5, 3, "El administrador revisará tus datos con tu token.");
+        if (!pedir_contrasena_nueva(6, clave, 0)) return;
+        memset(&memoria->usuario_nuevo, 0, sizeof(memoria->usuario_nuevo));
+        memoria->usuario_nuevo.rol = ROL_USUARIO;
+        snprintf(memoria->contrasena_nueva, sizeof(memoria->contrasena_nueva), "%s", clave);
+        memset(clave, 0, sizeof(clave));
+        memoria->propietario = p;
+        memset(memoria->token, 0, sizeof(memoria->token));
+        if (solicitar(CREAR_USUARIO, mensaje)) mostrar_token(memoria->usuario_nuevo.nombre, memoria->token, 1);
+        else mostrar_resultado(0, mensaje);
+        return;
     }
 
-    while (1) {
-        /* Paso 2: nombre de usuario */
-        titulo("Crear cuenta  -  Paso 2 de 3: nombre de usuario");
-        mvprintw(5, 3, "De 4 a 31 caracteres: letras, números, punto, guion o guion bajo.");
-        if (!leer_texto(7, "Nombre de usuario", nombre, TAM_USUARIO - 1)) return;
-        if (!nombre_usuario_valido(nombre)) {
-            if (mostrar_resultado(0, "Ese nombre no es válido. Revisa los requisitos de arriba.")) return;
+    /* Paso 2: datos personales. Paso 3: contraseña. Si el servidor rechaza
+     * algo, se regresa al paso 2 con los datos escritos. */
+    CampoFormulario campos[] = {
+        {"Nombre(s)",                       p.nombre,    TAM_NOMBRE - 1},
+        {"Apellidos",                       p.apellidos, TAM_NOMBRE - 1},
+        {"Teléfono, 10 dígitos (opcional)", p.telefono,  TAM_TELEFONO - 1},
+        {"Correo (opcional)",               p.correo,    TAM_CORREO - 1},
+        {"Escuela o área (opcional)",       p.escuela,   TAM_ESCUELA - 1}
+    };
+    int enviada = 0;
+    while (!enviada && conexion_activa && !salida_pedida) {
+        if (!capturar_formulario("Crear cuenta  -  Paso 2 de 3: tus datos", campos, 5)) return;
+        const char *error = error_en_propietario(&p);
+        if (error) {
+            if (mostrar_resultado(0, error)) return;
             continue;
         }
-
-        /* Paso 3: contraseña */
         titulo("Crear cuenta  -  Paso 3 de 3: contraseña");
         if (!pedir_contrasena_nueva(5, clave, 0)) return;
 
         memset(&memoria->usuario_nuevo, 0, sizeof(memoria->usuario_nuevo));
-        snprintf(memoria->usuario_nuevo.nombre, sizeof(memoria->usuario_nuevo.nombre), "%s", nombre);
         memoria->usuario_nuevo.rol = ROL_USUARIO;
         snprintf(memoria->contrasena_nueva, sizeof(memoria->contrasena_nueva), "%s", clave);
         memset(clave, 0, sizeof(clave));
-        memset(&memoria->propietario, 0, sizeof(memoria->propietario));
-        snprintf(memoria->propietario.identificador, sizeof(memoria->propietario.identificador), "%s", identificador);
-
+        memoria->propietario = p;
         memset(memoria->token, 0, sizeof(memoria->token));
-        if (solicitar(CREAR_USUARIO, mensaje)) {
-            if (memoria->token[0]) mostrar_token(nombre, memoria->token, 1);
-            else mostrar_resultado(1, mensaje);
-            return;
-        }
-        /* Error (por ejemplo, nombre ocupado): ENTER vuelve al paso 2, ESC sale */
-        if (mostrar_resultado(0, mensaje) || !conexion_activa) return;
+
+        if (solicitar(CREAR_USUARIO, mensaje)) enviada = 1;
+        else if (mostrar_resultado(0, mensaje) || !conexion_activa) return;
     }
+    if (enviada) mostrar_token(memoria->usuario_nuevo.nombre, memoria->token, 1);
 }
 
 /* Pide contraseña + confirmación y revisa requisitos.
@@ -410,7 +464,7 @@ static void crear_cuenta(void)
 static int pedir_contrasena_nueva(int fila, char clave[TAM_CLAVE], int permitir_vacia)
 {
     char confirmar_clave[TAM_CLAVE];
-    while (1) {
+    while (!salida_pedida) {   /* Termina al aceptar (return 1), con ESC o con Ctrl+C */
         memset(clave, 0, TAM_CLAVE);
         memset(confirmar_clave, 0, sizeof(confirmar_clave));
         mvprintw(fila, 3, "Requisitos: 8 o más caracteres, con mayúscula, minúscula,");
@@ -419,7 +473,7 @@ static int pedir_contrasena_nueva(int fila, char clave[TAM_CLAVE], int permitir_
         if (!leer_contrasena(fila + 3, "Contraseña", clave, TAM_CLAVE - 1)) return 0;
         if (clave[0] == '\0' && permitir_vacia) return 1;
         if (!contrasena_cumple_requisitos(clave)) {
-            if (mostrar_resultado(0, "La contraseña no cumple los requisitos. Inténtalo de nuevo.")) break;
+            if (mostrar_resultado(0, error_en_contrasena(clave))) break;
             continue;
         }
         if (!leer_contrasena(fila + 4, "Repite la contraseña", confirmar_clave, TAM_CLAVE - 1)) break;
@@ -442,8 +496,8 @@ static void mostrar_token(const char *cuenta, const char *token, int recien_crea
 {
     char visible[TAM_TOKEN_VISIBLE];
     formatear_token(token, visible);
-    titulo(recien_creada ? "Cuenta creada: falta activarla" : "Cuenta pendiente de activación");
-    mvprintw(5, 3, "Cuenta: %s", cuenta);
+    titulo(recien_creada ? "Solicitud registrada: falta la validación" : "Cuenta pendiente de validación");
+    mvprintw(5, 3, "Cuenta (inicias sesión con): %s", cuenta);
     mvprintw(7, 3, "Tu token de activación es:");
     attron(COLOR_PAIR(COLOR_TITULO) | A_BOLD);
     mvprintw(9, 8, "%s", visible);
@@ -451,71 +505,34 @@ static void mostrar_token(const char *cuenta, const char *token, int recien_crea
     mvprintw(11, 3, "Para activar tu cuenta:");
     mvprintw(12, 5, "1. Anota este token.");
     mvprintw(13, 5, "2. Llévalo al administrador con tu credencial (boleta, gafete o INE).");
-    mvprintw(14, 5, "3. Cuando la active, podrás iniciar sesión.");
+    mvprintw(14, 5, "3. Él revisa que tus datos coincidan y activa la cuenta.");
     mvprintw(16, 3, "Si lo pierdes, intenta iniciar sesión y se mostrará de nuevo.");
     mostrar_resultado(1, "");
 }
 
 /* ===================== 6. Propietarios ===================== */
 
-static void registrar_propietario(void)
-{
-    Propietario p;
-    char mensaje[TAM_MENSAJE];
-    memset(&p, 0, sizeof(p));
-
-    titulo("Registrar propietario");
-    p.tipo = elegir_opcion(5, "Tipo de propietario", tipos_propietario, NUM_TIPOS_PROPIETARIO, 0);
-    if (p.tipo < 0) return;
-
-    CampoFormulario campos[] = {
-        {"Boleta / No. de empleado / INE", p.identificador, TAM_IDENT - 1},
-        {"Nombre(s)",                      p.nombre,        TAM_NOMBRE - 1},
-        {"Apellidos",                      p.apellidos,     TAM_NOMBRE - 1},
-        {"Teléfono, 10 dígitos (opcional)", p.telefono,     TAM_TELEFONO - 1},
-        {"Correo (opcional)",              p.correo,        TAM_CORREO - 1},
-        {"Escuela o área (opcional)",      p.escuela,       TAM_ESCUELA - 1}
-    };
-    while (1) {
-        if (!capturar_formulario("Registrar propietario - datos", campos, 6)) return;
-        const char *error = error_en_propietario(&p);
-        if (error) {   /* Los datos se conservan para corregir solo lo necesario */
-            if (mostrar_resultado(0, error)) return;
-            continue;
-        }
-        memoria->propietario = p;
-        int correcto = solicitar(ALTA_PROPIETARIO, mensaje);
-        if (mostrar_resultado(correcto, mensaje) || correcto || !conexion_activa) return;
-    }
-}
-
 static void ver_propietarios(void)
 {
     char mensaje[TAM_MENSAJE];
     if (!solicitar(LISTA_PROPIETARIOS, mensaje)) { mostrar_resultado(0, mensaje); return; }
 
-    static char filas[MAX_REGISTROS][ANCHO_FILA];
-    char encabezado[ANCHO_FILA] = "";
-    agregar_celda(encabezado, sizeof(encabezado), "ID", 4);
-    agregar_celda(encabezado, sizeof(encabezado), "TIPO", 10);
-    agregar_celda(encabezado, sizeof(encabezado), "IDENTIFICADOR", 14);
-    agregar_celda(encabezado, sizeof(encabezado), "NOMBRE", 30);
-    agregar_celda(encabezado, sizeof(encabezado), "TELÉFONO", 10);
-
+    const Columna columnas[] = { {"ID", 2}, {"TIPO", 6}, {"IDENTIFICADOR", 8}, {"NOMBRE", 12},
+                                 {"TELÉFONO", 6}, {"CORREO", 8} };
     int total = total_recibido();
     for (int i = 0; i < total; i++) {
         const Propietario *p = &memoria->propietarios[i];
         char id[12], nombre[2 * TAM_NOMBRE];
         snprintf(id, sizeof(id), "%d", p->id);
         snprintf(nombre, sizeof(nombre), "%s %s", p->nombre, p->apellidos);
-        filas[i][0] = '\0';
-        agregar_celda(filas[i], ANCHO_FILA, id, 4);
-        agregar_celda(filas[i], ANCHO_FILA, nombre_tipo_propietario(p->tipo), 10);
-        agregar_celda(filas[i], ANCHO_FILA, p->identificador, 14);
-        agregar_celda(filas[i], ANCHO_FILA, nombre, 30);
-        agregar_celda(filas[i], ANCHO_FILA, p->telefono[0] ? p->telefono : "-", 10);
+        celda(i, 0, id);
+        celda(i, 1, nombre_tipo_propietario(p->tipo));
+        celda(i, 2, p->identificador);
+        celda(i, 3, nombre);
+        celda(i, 4, p->telefono[0] ? p->telefono : "-");
+        celda(i, 5, p->correo[0] ? p->correo : "-");
     }
-    mostrar_lista("Propietarios registrados", encabezado, filas, total, 0, "No hay propietarios registrados.");
+    mostrar_tabla("Propietarios registrados", columnas, 6, total, 0, "No hay propietarios registrados.");
 }
 
 static void modificar_propietario(void)
@@ -539,7 +556,7 @@ static void modificar_propietario(void)
         {"Correo (opcional)",              p.correo,        TAM_CORREO - 1},
         {"Escuela o área (opcional)",      p.escuela,       TAM_ESCUELA - 1}
     };
-    while (1) {
+    while (conexion_activa && !salida_pedida) {
         if (!capturar_formulario("Modificar propietario - datos", campos, 6)) return;
         const char *error = error_en_propietario(&p);
         if (error) {
@@ -552,6 +569,28 @@ static void modificar_propietario(void)
     }
 }
 
+/* Borra a un propietario junto con su cuenta y sus vehículos. */
+static void eliminar_propietario(void)
+{
+    Propietario p;
+    char mensaje[TAM_MENSAJE], pregunta[TAM_IDENT + 2 * TAM_NOMBRE + 64];
+    titulo("Eliminar propietario");
+    if (!pedir_propietario_por_id(&p)) return;
+    titulo("Eliminar propietario");
+    mvprintw(5, 3, "Propietario:   %s %s", p.nombre, p.apellidos);
+    mvprintw(6, 3, "Identificador: %s", p.identificador);
+    attron(A_BOLD);
+    mvprintw(8, 3, "También se borran su cuenta y sus vehículos.");
+    mvprintw(9, 3, "El historial de entradas y salidas se conserva.");
+    attroff(A_BOLD);
+    snprintf(pregunta, sizeof(pregunta), "¿Eliminar a %s %s (%s)?", p.nombre, p.apellidos, p.identificador);
+    if (!confirmar(pregunta)) return;
+    memset(&memoria->propietario, 0, sizeof(memoria->propietario));
+    memoria->propietario.id = p.id;
+    int correcto = solicitar(ELIMINAR_PROPIETARIO, mensaje);
+    mostrar_resultado(correcto, mensaje);
+}
+
 /* Pide el ID de un propietario y lo busca en la lista. 1 = encontrado. */
 static int pedir_propietario_por_id(Propietario *encontrado)
 {
@@ -559,7 +598,12 @@ static int pedir_propietario_por_id(Propietario *encontrado)
     int id;
     if (!leer_texto(5, "ID del propietario (columna ID en \"Ver propietarios\")", entrada, (int)sizeof(entrada) - 1))
         return 0;
-    if (!convertir_entero(entrada, &id) || id < 1) { mostrar_resultado(0, "El ID debe ser un número, por ejemplo 3."); return 0; }
+    if (!convertir_entero(entrada, &id) || id < 1) {
+        char texto[96];
+        snprintf(texto, sizeof(texto), "ID: \"%s\" no es un ID válido; escribe solo el número, por ejemplo 3.", entrada);
+        mostrar_resultado(0, texto);
+        return 0;
+    }
 
     if (!solicitar(LISTA_PROPIETARIOS, mensaje)) { mostrar_resultado(0, mensaje); return 0; }
     int total = total_recibido();
@@ -569,7 +613,9 @@ static int pedir_propietario_por_id(Propietario *encontrado)
             return 1;
         }
     }
-    mostrar_resultado(0, "No existe un propietario con ese ID");
+    char texto[96];
+    snprintf(texto, sizeof(texto), "No existe un propietario con el ID %d. Revisa la columna ID en \"Ver propietarios\".", id);
+    mostrar_resultado(0, texto);
     return 0;
 }
 
@@ -594,18 +640,24 @@ static void registrar_vehiculo(void)
     memset(&v, 0, sizeof(v));
 
     /* Paso 1: encontrar al dueño */
-    while (1) {
+    int encontrado = 0;
+    while (!encontrado && conexion_activa && !salida_pedida) {
         titulo("Registrar vehículo  -  dueño");
         if (!leer_texto(5, "Boleta / No. de empleado / INE del dueño", identificador, TAM_IDENT - 1)) return;
-        if (!identificador_valido(identificador)) {
-            if (mostrar_resultado(0, "Escribe al menos 3 letras o números, sin espacios.")) return;
+        const char *error = error_en_boleta(-1, identificador);
+        if (error) {
+            if (mostrar_resultado(0, error)) return;
             continue;
         }
-        if (buscar_propietario_por_identificador(identificador, &dueno, mensaje)) break;
-        if (mostrar_resultado(0, "No se encontró ese propietario. Regístralo primero en \"Propietarios\".") ||
-            !conexion_activa)
-            return;
+        if (buscar_propietario_por_identificador(identificador, &dueno, mensaje)) {
+            encontrado = 1;
+        } else {
+            char texto[TAM_IDENT + 96];
+            snprintf(texto, sizeof(texto), "No hay ningún propietario con la boleta / INE %s. La persona debe registrarse en \"Crear cuenta\".", identificador);
+            if (mostrar_resultado(0, texto) || !conexion_activa) return;
+        }
     }
+    if (!encontrado) return;
     v.id_propietario = dueno.id;
 
     /* Paso 2: tipo */
@@ -624,40 +676,28 @@ static void ver_vehiculos(void)
     char mensaje[TAM_MENSAJE];
     if (!solicitar(LISTA_VEHICULOS, mensaje)) { mostrar_resultado(0, mensaje); return; }
 
-    static char filas[MAX_REGISTROS][ANCHO_FILA];
-    char encabezado[ANCHO_FILA] = "";
-    agregar_celda(encabezado, sizeof(encabezado), "ID", 3);
-    agregar_celda(encabezado, sizeof(encabezado), "PLACA", 10);
-    agregar_celda(encabezado, sizeof(encabezado), "TIPO", 11);
-    agregar_celda(encabezado, sizeof(encabezado), "MARCA", 10);
-    agregar_celda(encabezado, sizeof(encabezado), "MODELO", 10);
-    agregar_celda(encabezado, sizeof(encabezado), "AÑO", 4);
-    agregar_celda(encabezado, sizeof(encabezado), "COLOR", 8);
-    agregar_celda(encabezado, sizeof(encabezado), "DUEÑO", 18);
-
+    /* El usuario solo ve sus vehículos: la columna DUEÑO sobra */
+    const Columna columnas[] = { {"ID", 2}, {"PLACA", 8}, {"TIPO", 6}, {"MARCA", 6}, {"MODELO", 6},
+                                 {"AÑO", 4}, {"COLOR", 5}, {"DUEÑO", 10} };
+    int n_columnas = rol_actual == ROL_ADMIN ? 8 : 7;
     int total = total_recibido();
     for (int i = 0; i < total; i++) {
         const Vehiculo *v = &memoria->vehiculos[i];
-        char id[12], anio[12] = "-", dueno[2 * TAM_NOMBRE] = "-";
+        char id[12], anio[12] = "-", dueno[2 * TAM_NOMBRE];
         snprintf(id, sizeof(id), "%d", v->id);
         if (v->anio > 0) snprintf(anio, sizeof(anio), "%d", v->anio);
-        /* En esta respuesta el servidor pone al propietario con id N en propietarios[N-1] */
-        if (v->id_propietario >= 1 && v->id_propietario <= MAX_REGISTROS) {
-            const Propietario *p = &memoria->propietarios[v->id_propietario - 1];
-            if (p->id == v->id_propietario) snprintf(dueno, sizeof(dueno), "%s %s", p->nombre, p->apellidos);
-        }
-        filas[i][0] = '\0';
-        agregar_celda(filas[i], ANCHO_FILA, id, 3);
-        agregar_celda(filas[i], ANCHO_FILA, v->placa, 10);
-        agregar_celda(filas[i], ANCHO_FILA, nombre_tipo_vehiculo(v->tipo), 11);
-        agregar_celda(filas[i], ANCHO_FILA, v->marca, 10);
-        agregar_celda(filas[i], ANCHO_FILA, v->modelo[0] ? v->modelo : "-", 10);
-        agregar_celda(filas[i], ANCHO_FILA, anio, 4);
-        agregar_celda(filas[i], ANCHO_FILA, v->color[0] ? v->color : "-", 8);
-        agregar_celda(filas[i], ANCHO_FILA, dueno, 18);
+        nombre_de_propietario(v->id_propietario, dueno, sizeof(dueno));
+        celda(i, 0, id);
+        celda(i, 1, v->placa);
+        celda(i, 2, nombre_tipo_vehiculo(v->tipo));
+        celda(i, 3, v->marca);
+        celda(i, 4, v->modelo[0] ? v->modelo : "-");
+        celda(i, 5, anio);
+        celda(i, 6, v->color[0] ? v->color : "-");
+        celda(i, 7, dueno);
     }
-    mostrar_lista(rol_actual == ROL_ADMIN ? "Vehículos registrados" : "Mis vehículos",
-                  encabezado, filas, total, 0, "No hay vehículos registrados.");
+    mostrar_tabla(rol_actual == ROL_ADMIN ? "Vehículos registrados" : "Mis vehículos",
+                  columnas, n_columnas, total, 0, "No hay vehículos registrados.");
 }
 
 static void modificar_vehiculo(void)
@@ -668,7 +708,12 @@ static void modificar_vehiculo(void)
 
     titulo("Modificar vehículo");
     if (!leer_texto(5, "ID del vehículo (columna ID en \"Ver vehículos\")", entrada, (int)sizeof(entrada) - 1)) return;
-    if (!convertir_entero(entrada, &id) || id < 1) { mostrar_resultado(0, "El ID debe ser un número, por ejemplo 3."); return; }
+    if (!convertir_entero(entrada, &id) || id < 1) {
+        char texto[96];
+        snprintf(texto, sizeof(texto), "ID: \"%s\" no es un ID válido; escribe solo el número, por ejemplo 3.", entrada);
+        mostrar_resultado(0, texto);
+        return;
+    }
 
     /* Buscar el vehículo y el identificador de su dueño (la lista trae ambos) */
     if (!solicitar(LISTA_VEHICULOS, mensaje)) { mostrar_resultado(0, mensaje); return; }
@@ -676,9 +721,14 @@ static void modificar_vehiculo(void)
     for (int i = 0; i < total && !encontrado; i++) {
         if (memoria->vehiculos[i].id == id) { v = memoria->vehiculos[i]; encontrado = 1; }
     }
-    if (!encontrado) { mostrar_resultado(0, "No existe un vehículo con ese ID"); return; }
-    if (v.id_propietario >= 1 && v.id_propietario <= MAX_REGISTROS)
-        snprintf(identificador, sizeof(identificador), "%s", memoria->propietarios[v.id_propietario - 1].identificador);
+    if (!encontrado) {
+        char texto[96];
+        snprintf(texto, sizeof(texto), "No existe un vehículo con el ID %d. Revisa la columna ID en \"Ver vehículos\".", id);
+        mostrar_resultado(0, texto);
+        return;
+    }
+    const Propietario *dueno_actual = propietario_de_apoyo(v.id_propietario);
+    if (dueno_actual) snprintf(identificador, sizeof(identificador), "%s", dueno_actual->identificador);
 
     titulo("Modificar vehículo");
     mvprintw(4, 3, "Vehículo: %s %s (%s)", v.marca, v.modelo, v.placa);
@@ -711,13 +761,15 @@ static int capturar_datos_vehiculo(const char *titulo_formulario, Vehiculo *v, c
     };
     int cantidad = identificador_dueno ? 6 : 5;
 
-    while (1) {
+    while (conexion_activa && !salida_pedida) {
         if (!capturar_formulario(titulo_formulario, campos, cantidad)) return 0;
 
         /* Revisar año y demás datos antes de molestar al servidor */
         v->anio = 0;
         if (anio[0] && !convertir_entero(anio, &v->anio)) {
-            if (mostrar_resultado(0, "Año: escribe solo números, por ejemplo 2020.")) return 0;
+            char texto[96];
+            snprintf(texto, sizeof(texto), "Corrige este dato:\n- Año: \"%s\" no es un número; escribe por ejemplo 2020, o déjalo vacío.", anio);
+            if (mostrar_resultado(0, texto)) return 0;
             continue;
         }
         const char *error = error_en_vehiculo(v);
@@ -728,7 +780,9 @@ static int capturar_datos_vehiculo(const char *titulo_formulario, Vehiculo *v, c
         if (identificador_dueno) {   /* Si se cambió el dueño, obtener su ID */
             Propietario dueno;
             if (!buscar_propietario_por_identificador(identificador_dueno, &dueno, mensaje)) {
-                if (mostrar_resultado(0, "No existe un propietario con ese identificador.") || !conexion_activa) return 0;
+                char texto[TAM_IDENT + 64];
+                snprintf(texto, sizeof(texto), "No hay ningún propietario con la boleta / INE %s.", identificador_dueno);
+                if (mostrar_resultado(0, texto) || !conexion_activa) return 0;
                 continue;
             }
             v->id_propietario = dueno.id;
@@ -738,6 +792,7 @@ static int capturar_datos_vehiculo(const char *titulo_formulario, Vehiculo *v, c
         if (solicitar(v->id == 0 ? ALTA_VEHICULO : MODIFICAR_VEHICULO, mensaje)) return 1;
         if (mostrar_resultado(0, mensaje) || !conexion_activa) return 0;
     }
+    return 0;   /* Ctrl+C o conexión perdida */
 }
 
 /* ===================== 8. Control de acceso ===================== */
@@ -747,7 +802,7 @@ static void registrar_movimiento(int tipo)
     const char *nombre = tipo == MOVIMIENTO_ENTRADA ? "Registrar ENTRADA" : "Registrar SALIDA";
     char entrada[TAM_PLACA] = {0}, mensaje[TAM_MENSAJE];
 
-    while (1) {
+    while (conexion_activa && !salida_pedida) {   /* ENTER registra otro vehículo; ESC regresa */
         titulo(nombre);
         mvprintw(5, 3, "Escribe la placa (ej. ABC-1234) o el número de ID del vehículo.");
         if (!leer_texto(7, "Placa o ID", entrada, TAM_PLACA - 1)) return;
@@ -761,7 +816,12 @@ static void registrar_movimiento(int tipo)
         } else if (placa_valida(entrada)) {
             snprintf(m.placa, sizeof(m.placa), "%s", entrada);
         } else {
-            if (mostrar_resultado(0, "Escribe una placa válida (5 a 10 caracteres) o el ID del vehículo.")) return;
+            char texto[TAM_PLACA + 128];
+            if (entrada[0] == '\0')
+                snprintf(texto, sizeof(texto), "Escribe la placa (ej. ABC-1234) o el número de ID del vehículo.");
+            else
+                snprintf(texto, sizeof(texto), "\"%s\" no es una placa (5 a 10 letras, números o guiones) ni un ID (número de hasta 4 cifras).", entrada);
+            if (mostrar_resultado(0, texto)) return;
             continue;
         }
         memoria->movimiento = m;
@@ -776,34 +836,79 @@ static void registrar_movimiento(int tipo)
     }
 }
 
+/* Historial completo, o solo el de las placas que contengan lo que se escriba. */
 static void ver_historial(void)
+{
+    char mensaje[TAM_MENSAJE], filtro[TAM_PLACA] = {0};
+    titulo("Ver historial");
+    mvprintw(5, 3, "Escribe una placa (o parte de ella) para ver solo sus movimientos.");
+    mvprintw(6, 3, "Déjalo vacío y presiona ENTER para ver todo el historial.");
+    if (!leer_texto(8, "Placa", filtro, TAM_PLACA - 1)) return;
+    convertir_mayusculas(filtro);
+    if (!solicitar(LISTA_MOVIMIENTOS, mensaje)) { mostrar_resultado(0, mensaje); return; }
+
+    const Columna columnas[] = { {"ID", 2}, {"MOVIMIENTO", 7}, {"PLACA", 8}, {"TIPO", 6},
+                                 {"DUEÑO", 10}, {"FECHA Y HORA", 19}, {"REGISTRÓ", 6} };
+    int total = total_recibido(), filas = 0;
+    for (int i = 0; i < total; i++) {
+        const Movimiento *m = &memoria->movimientos[i];
+        if (filtro[0] && strstr(m->placa, filtro) == NULL) continue;
+        const Vehiculo *v = vehiculo_de_apoyo(m->id_vehiculo);
+        char id[12], dueno[2 * TAM_NOMBRE];
+        snprintf(id, sizeof(id), "%d", m->id);
+        nombre_de_propietario(v ? v->id_propietario : 0, dueno, sizeof(dueno));
+        celda(filas, 0, id);
+        celda(filas, 1, m->tipo == MOVIMIENTO_ENTRADA ? "Entrada" : "Salida");
+        celda(filas, 2, m->placa);
+        celda(filas, 3, v ? nombre_tipo_vehiculo(v->tipo) : "(eliminado)");
+        celda(filas, 4, v ? dueno : "-");
+        celda(filas, 5, m->fecha);
+        celda(filas, 6, m->usuario);
+        filas++;
+    }
+    char nombre[TAM_PLACA + 48], vacia[TAM_PLACA + 64];
+    if (filtro[0]) {
+        snprintf(nombre, sizeof(nombre), "Historial de las placas con \"%s\"", filtro);
+        snprintf(vacia, sizeof(vacia), "Ninguna placa con \"%s\" tiene movimientos.", filtro);
+    } else {
+        snprintf(nombre, sizeof(nombre), "Historial de entradas y salidas");
+        snprintf(vacia, sizeof(vacia), "Todavía no hay movimientos registrados.");
+    }
+    /* Empieza al final para ver primero lo más reciente */
+    mostrar_tabla(nombre, columnas, 7, filas, 1, vacia);
+}
+
+/* Vehículos cuyo último movimiento fue una entrada, con la hora en que entraron. */
+static void ver_vehiculos_dentro(void)
 {
     char mensaje[TAM_MENSAJE];
     if (!solicitar(LISTA_MOVIMIENTOS, mensaje)) { mostrar_resultado(0, mensaje); return; }
 
-    static char filas[MAX_REGISTROS][ANCHO_FILA];
-    char encabezado[ANCHO_FILA] = "";
-    agregar_celda(encabezado, sizeof(encabezado), "ID", 4);
-    agregar_celda(encabezado, sizeof(encabezado), "MOVIMIENTO", 10);
-    agregar_celda(encabezado, sizeof(encabezado), "PLACA", 10);
-    agregar_celda(encabezado, sizeof(encabezado), "FECHA Y HORA", 19);
-    agregar_celda(encabezado, sizeof(encabezado), "REGISTRÓ", 16);
-
-    int total = total_recibido();
+    const Columna columnas[] = { {"PLACA", 8}, {"TIPO", 6}, {"MARCA", 6}, {"COLOR", 5},
+                                 {"DUEÑO", 10}, {"ENTRÓ", 19} };
+    int total = total_recibido(), filas = 0;
+    /* Se recorre en orden: cada entrada cuyo vehículo ya no vuelve a moverse
+     * después es un vehículo que sigue dentro (quedan ordenados por hora de entrada). */
     for (int i = 0; i < total; i++) {
         const Movimiento *m = &memoria->movimientos[i];
-        char id[12];
-        snprintf(id, sizeof(id), "%d", m->id);
-        filas[i][0] = '\0';
-        agregar_celda(filas[i], ANCHO_FILA, id, 4);
-        agregar_celda(filas[i], ANCHO_FILA, m->tipo == MOVIMIENTO_ENTRADA ? "Entrada" : "Salida", 10);
-        agregar_celda(filas[i], ANCHO_FILA, m->placa, 10);
-        agregar_celda(filas[i], ANCHO_FILA, m->fecha, 19);
-        agregar_celda(filas[i], ANCHO_FILA, m->usuario, 16);
+        int sigue = m->tipo == MOVIMIENTO_ENTRADA;
+        for (int j = i + 1; j < total && sigue; j++)
+            if (memoria->movimientos[j].id_vehiculo == m->id_vehiculo) sigue = 0;
+        if (!sigue) continue;
+        const Vehiculo *v = vehiculo_de_apoyo(m->id_vehiculo);
+        char dueno[2 * TAM_NOMBRE];
+        nombre_de_propietario(v ? v->id_propietario : 0, dueno, sizeof(dueno));
+        celda(filas, 0, m->placa);
+        celda(filas, 1, v ? nombre_tipo_vehiculo(v->tipo) : "(eliminado)");
+        celda(filas, 2, v ? v->marca : "-");
+        celda(filas, 3, v && v->color[0] ? v->color : "-");
+        celda(filas, 4, v ? dueno : "-");
+        celda(filas, 5, m->fecha);
+        filas++;
     }
-    /* Empieza al final para ver primero lo más reciente */
-    mostrar_lista("Historial de entradas y salidas", encabezado, filas, total, 1,
-                  "Todavía no hay movimientos registrados.");
+    char nombre[64];
+    snprintf(nombre, sizeof(nombre), "Vehículos dentro ahora: %d", filas);
+    mostrar_tabla(nombre, columnas, 6, filas, 0, "No hay ningún vehículo dentro del plantel.");
 }
 
 /* ===================== 9. Mi perfil ===================== */
@@ -845,7 +950,7 @@ static void modificar_mis_datos(void)
         {"Correo (opcional)",               p.correo,    TAM_CORREO - 1},
         {"Escuela o área (opcional)",       p.escuela,   TAM_ESCUELA - 1}
     };
-    while (1) {
+    while (conexion_activa && !salida_pedida) {
         if (!capturar_formulario("Modificar mis datos personales", campos, 5)) return;
         const char *error = error_en_propietario(&p);
         if (error) {
@@ -861,15 +966,23 @@ static void modificar_mis_datos(void)
 static void modificar_mi_cuenta(void)
 {
     char nuevo_nombre[TAM_USUARIO] = {0}, clave[TAM_CLAVE] = {0}, mensaje[TAM_MENSAJE];
-    titulo("Cambiar usuario o contraseña");
-    mvprintw(5, 3, "Usuario actual: %s   (deja un campo vacío para no cambiarlo)", usuario_actual);
-    if (!leer_texto(7, "Nuevo usuario", nuevo_nombre, TAM_USUARIO - 1)) return;
-    if (nuevo_nombre[0] && !nombre_usuario_valido(nuevo_nombre)) {
-        mostrar_resultado(0, "Nombre de usuario: 4 a 31 letras, números, punto, guion o guion bajo");
-        return;
+    int fila_clave = 7;
+    if (rol_actual == ROL_ADMIN) {
+        titulo("Cambiar usuario o contraseña");
+        mvprintw(5, 3, "Usuario actual: %s   (deja un campo vacío para no cambiarlo)", usuario_actual);
+        if (!leer_texto(7, "Nuevo usuario", nuevo_nombre, TAM_USUARIO - 1)) return;
+        if (nuevo_nombre[0] && !nombre_usuario_valido(nuevo_nombre)) {
+            mostrar_resultado(0, error_en_nombre_usuario(nuevo_nombre));
+            return;
+        }
+        fila_clave = 9;
+    } else {
+        /* Un usuario inicia sesión con su boleta: solo cambia la contraseña */
+        titulo("Cambiar contraseña");
+        mvprintw(5, 3, "Inicias sesión con tu boleta: %s", usuario_actual);
     }
-    if (!pedir_contrasena_nueva(9, clave, 1)) return;
-    if (!nuevo_nombre[0] && !clave[0]) { mostrar_resultado(0, "No cambiaste nada."); return; }
+    if (!pedir_contrasena_nueva(fila_clave, clave, rol_actual == ROL_ADMIN)) return;
+    if (!nuevo_nombre[0] && !clave[0]) { mostrar_resultado(0, "No cambiaste nada: los dos campos quedaron vacíos."); return; }
 
     memset(&memoria->usuario_nuevo, 0, sizeof(memoria->usuario_nuevo));
     snprintf(memoria->usuario_nuevo.nombre, sizeof(memoria->usuario_nuevo.nombre), "%s", nuevo_nombre);
@@ -905,18 +1018,20 @@ static int obtener_mi_propietario(Propietario *p)
 static void validar_cuenta_con_token(void)
 {
     char escrito[TAM_TOKEN_VISIBLE + 8] = {0}, token[TAM_TOKEN], mensaje[TAM_MENSAJE];
-    while (1) {
+    int encontrada = 0;
+    while (!encontrada && conexion_activa && !salida_pedida) {
         titulo("Validar cuenta con token");
         mvprintw(5, 3, "Escribe el token que te entrega la persona (por ejemplo K7QM-4XPA).");
         if (!leer_texto(7, "Token", escrito, (int)sizeof(escrito) - 1)) return;
         if (!normalizar_token(escrito, token)) {
-            if (mostrar_resultado(0, "El token tiene 8 letras o números (el guion es opcional).")) return;
+            if (mostrar_resultado(0, error_en_token(escrito))) return;
             continue;
         }
         snprintf(memoria->token, sizeof(memoria->token), "%s", token);
-        if (solicitar(CONSULTAR_TOKEN, mensaje)) break;
-        if (mostrar_resultado(0, mensaje) || !conexion_activa) return;
+        if (solicitar(CONSULTAR_TOKEN, mensaje)) encontrada = 1;
+        else if (mostrar_resultado(0, mensaje) || !conexion_activa) return;
     }
+    if (!encontrada) return;
 
     Usuario cuenta = memoria->usuario_nuevo;
     Propietario p = memoria->propietario;
@@ -927,26 +1042,32 @@ static void validar_cuenta_con_token(void)
     mvprintw(5, 3, "Token:          %s", visible);
     mvprintw(6, 3, "Cuenta:         %s", cuenta.nombre);
     if (p.id > 0) {
-        mvprintw(8, 3,  "Propietario:    %s %s", p.nombre, p.apellidos);
-        mvprintw(9, 3,  "Tipo:           %s", nombre_tipo_propietario(p.tipo));
-        mvprintw(10, 3, "Identificador:  %s", p.identificador);
+        mvprintw(8, 3,  "Tipo:           %s", nombre_tipo_propietario(p.tipo));
+        mvprintw(9, 3,  "Identificador:  %s", p.identificador);
+        mvprintw(10, 3, "Nombre:         %s %s", p.nombre, p.apellidos);
+        mvprintw(11, 3, "Teléfono:       %s", p.telefono[0] ? p.telefono : "-");
+        mvprintw(12, 3, "Correo:         %s", p.correo[0] ? p.correo : "-");
+        mvprintw(13, 3, "Escuela o área: %s", p.escuela[0] ? p.escuela : "-");
     } else {
         mvprintw(8, 3, "No se encontró el propietario de esta cuenta.");
     }
     attron(A_BOLD);
-    mvprintw(12, 3, "Revisa que la credencial de la persona coincida con estos datos.");
+    mvprintw(15, 3, "Revisa que la credencial de la persona coincida con estos datos.");
     attroff(A_BOLD);
 
-    const char *opciones[] = { "Activar la cuenta", "Rechazar y eliminar la cuenta" };
-    int decision = elegir_opcion(14, "¿Qué deseas hacer?", opciones, 2, 0);
+    const char *opciones[] = { "Validar datos y activar la cuenta",
+                               "Rechazar: borrar la cuenta y también los datos",
+                               "Rechazar: borrar solo la cuenta (los datos se quedan)" };
+    const int decisiones[] = { APROBAR_CUENTA, RECHAZAR_CON_DATOS, RECHAZAR_SOLO_CUENTA };
+    int decision = elegir_opcion(17, "¿Qué deseas hacer?", opciones, 3, 0);
     if (decision < 0) return;
-    if (decision == 1) {
+    if (decision != 0) {
         char pregunta[TAM_USUARIO + 64];
-        snprintf(pregunta, sizeof(pregunta), "¿Rechazar y eliminar la cuenta \"%s\"?", cuenta.nombre);
+        snprintf(pregunta, sizeof(pregunta), "¿Rechazar la solicitud de \"%s\"?", cuenta.nombre);
         if (!confirmar(pregunta)) return;
     }
     snprintf(memoria->token, sizeof(memoria->token), "%s", token);
-    memoria->aprobar = decision == 0;
+    memoria->aprobar = decisiones[decision];
     int correcto = solicitar(VALIDAR_CUENTA, mensaje);
     mostrar_resultado(correcto, mensaje);
 }
@@ -956,25 +1077,23 @@ static void ver_cuentas(void)
     char mensaje[TAM_MENSAJE];
     if (!solicitar(LISTA_USUARIOS, mensaje)) { mostrar_resultado(0, mensaje); return; }
 
-    static char filas[MAX_REGISTROS][ANCHO_FILA];
-    char encabezado[ANCHO_FILA] = "";
-    agregar_celda(encabezado, sizeof(encabezado), "USUARIO", 24);
-    agregar_celda(encabezado, sizeof(encabezado), "ROL", 14);
-    agregar_celda(encabezado, sizeof(encabezado), "ID PROPIETARIO", 16);
-    agregar_celda(encabezado, sizeof(encabezado), "ESTADO", 10);
-
+    const Columna columnas[] = { {"CUENTA (BOLETA)", 8}, {"ROL", 7}, {"ID PROP.", 8}, {"PROPIETARIO", 12},
+                                 {"ESTADO", 9} };
     int total = total_recibido();
     for (int i = 0; i < total; i++) {
         const Usuario *u = &memoria->usuarios[i];
-        char id[12] = "-";
-        if (u->rol != ROL_ADMIN) snprintf(id, sizeof(id), "%d", u->id_propietario);
-        filas[i][0] = '\0';
-        agregar_celda(filas[i], ANCHO_FILA, u->nombre, 24);
-        agregar_celda(filas[i], ANCHO_FILA, u->rol == ROL_ADMIN ? "Administrador" : "Usuario", 14);
-        agregar_celda(filas[i], ANCHO_FILA, id, 16);
-        agregar_celda(filas[i], ANCHO_FILA, u->estado == CUENTA_PENDIENTE ? "Pendiente" : "Activa", 10);
+        char dueno[2 * TAM_NOMBRE] = "-", id[12] = "-";
+        if (u->rol != ROL_ADMIN) {
+            nombre_de_propietario(u->id_propietario, dueno, sizeof(dueno));
+            snprintf(id, sizeof(id), "%d", u->id_propietario);
+        }
+        celda(i, 0, u->nombre);
+        celda(i, 1, u->rol == ROL_ADMIN ? "Administrador" : "Usuario");
+        celda(i, 2, id);
+        celda(i, 3, dueno);
+        celda(i, 4, u->estado == CUENTA_PENDIENTE ? "Pendiente" : "Activa");
     }
-    mostrar_lista("Cuentas registradas", encabezado, filas, total, 0, "No hay cuentas.");
+    mostrar_tabla("Cuentas registradas", columnas, 5, total, 0, "No hay cuentas.");
 }
 
 static void modificar_cuenta(void)
@@ -985,21 +1104,24 @@ static void modificar_cuenta(void)
     memset(&nuevo, 0, sizeof(nuevo));
 
     titulo("Modificar cuenta");
-    if (!leer_texto(5, "Cuenta a modificar (ver \"Ver cuentas\")", objetivo, TAM_USUARIO - 1) || !objetivo[0]) return;
-    if (!leer_texto(6, "Nuevo nombre (vacío = no cambiar)", nuevo_nombre, TAM_USUARIO - 1)) return;
-    if (nuevo_nombre[0] && !nombre_usuario_valido(nuevo_nombre)) {
-        mostrar_resultado(0, "Nombre de usuario: 4 a 31 letras, números, punto, guion o guion bajo");
-        return;
-    }
+    if (!leer_texto(5, "Cuenta a modificar (boleta o usuario admin)", objetivo, TAM_USUARIO - 1) || !objetivo[0]) return;
     const char *roles[] = { "Usuario normal", "Administrador" };
-    int rol = elegir_opcion(8, "Rol", roles, 2, 0);
+    int rol = elegir_opcion(7, "Rol", roles, 2, 0);
     if (rol < 0) return;
     nuevo.rol = rol == 0 ? ROL_USUARIO : ROL_ADMIN;
+    mvprintw(7, 2, "Rol: %s", roles[rol]);
 
-    if (nuevo.rol == ROL_USUARIO) {
-        /* Se pide la boleta (igual que en el resto del sistema) y se obtiene el ID */
+    if (nuevo.rol == ROL_ADMIN) {
+        if (!leer_texto(9, "Nuevo nombre (vacío = no cambiar)", nuevo_nombre, TAM_USUARIO - 1)) return;
+        if (nuevo_nombre[0] && !nombre_usuario_valido(nuevo_nombre)) {
+            mostrar_resultado(0, error_en_nombre_usuario(nuevo_nombre));
+            return;
+        }
+    } else {
+        /* La cuenta de un usuario se llama como la boleta de su propietario */
         Propietario dueno;
-        if (!leer_texto(12, "Boleta / No. empleado / INE del propietario", identificador, TAM_IDENT - 1)) return;
+        mvprintw(9, 3, "La cuenta tomará la boleta del propietario como nombre.");
+        if (!leer_texto(10, "Boleta / No. empleado / INE del propietario", identificador, TAM_IDENT - 1)) return;
         if (!buscar_propietario_por_identificador(identificador, &dueno, mensaje)) {
             mostrar_resultado(0, mensaje);
             return;
@@ -1016,7 +1138,7 @@ static void modificar_cuenta(void)
     snprintf(memoria->contrasena_nueva, sizeof(memoria->contrasena_nueva), "%s", clave);
     memset(clave, 0, sizeof(clave));
     int correcto = solicitar(MODIFICAR_USUARIO, mensaje);
-    if (correcto && strcmp(objetivo, usuario_actual) == 0 && nuevo_nombre[0])
+    if (correcto && strcasecmp(objetivo, usuario_actual) == 0 && nuevo_nombre[0])
         snprintf(usuario_actual, sizeof(usuario_actual), "%s", nuevo_nombre);
     mostrar_resultado(correcto, mensaje);
 }
@@ -1025,7 +1147,7 @@ static void eliminar_cuenta(void)
 {
     char objetivo[TAM_USUARIO] = {0}, mensaje[TAM_MENSAJE], pregunta[TAM_USUARIO + 48];
     titulo("Eliminar cuenta");
-    if (!leer_texto(5, "Cuenta que se eliminará", objetivo, TAM_USUARIO - 1) || !objetivo[0]) return;
+    if (!leer_texto(5, "Cuenta que se eliminará (boleta o usuario admin)", objetivo, TAM_USUARIO - 1) || !objetivo[0]) return;
     snprintf(pregunta, sizeof(pregunta), "¿Eliminar la cuenta \"%s\"? No se puede deshacer.", objetivo);
     if (!confirmar(pregunta)) return;
     snprintf(memoria->usuario_objetivo, sizeof(memoria->usuario_objetivo), "%s", objetivo);
@@ -1102,45 +1224,96 @@ static void titulo(const char *texto)
     attroff(COLOR_PAIR(COLOR_MARCO));
 }
 
+/* Escribe el texto desde "fila" sin pasar de "ultima_fila", partiéndolo en
+ * cada '\n' y donde no quepa en el ancho de la pantalla. Con dibujar = 0 solo
+ * cuenta cuántas filas necesita. */
+static int dibujar_mensaje(int fila, int ultima_fila, const char *texto, int dibujar)
+{
+    char copia[TAM_MENSAJE], renglon[TAM_MENSAJE];
+    int filas = 0, ancho = COLS - 4 > 20 ? COLS - 4 : 20;
+    snprintf(copia, sizeof(copia), "%s", texto);
+    char *resto_lineas = NULL;
+    for (char *linea = strtok_r(copia, "\n", &resto_lineas); linea != NULL; linea = strtok_r(NULL, "\n", &resto_lineas)) {
+        renglon[0] = '\0';
+        char *resto_palabras = NULL;
+        for (char *palabra = strtok_r(linea, " ", &resto_palabras); palabra != NULL; palabra = strtok_r(NULL, " ", &resto_palabras)) {
+            char prueba[TAM_MENSAJE];
+            snprintf(prueba, sizeof(prueba), "%s%s%s", renglon, renglon[0] ? " " : "", palabra);
+            if (renglon[0] && ancho_en_pantalla(prueba) > ancho) {   /* No cabe: pasar al siguiente renglón */
+                if (dibujar && fila + filas <= ultima_fila) mvprintw(fila + filas, 2, "%s", renglon);
+                filas++;
+                snprintf(renglon, sizeof(renglon), "  %s", palabra);   /* Sangría al continuar */
+            } else {
+                snprintf(renglon, sizeof(renglon), "%s", prueba);
+            }
+        }
+        if (dibujar && fila + filas <= ultima_fila) mvprintw(fila + filas, 2, "%s", renglon);
+        filas++;
+    }
+    return filas;
+}
+
 /* Muestra un mensaje en verde (éxito) o rojo (error) y espera una tecla.
+ * Si el mensaje trae varias líneas (por ejemplo, la lista de errores de un
+ * formulario) se muestran todas, de abajo hacia arriba.
  * Devuelve 1 si el usuario presionó ESC (quiere regresar). */
 static int mostrar_resultado(int correcto, const char *texto)
 {
-    move(LINES - 3, 0);
+    int filas = dibujar_mensaje(0, 0, texto, 0);
+    int inicio = LINES - 3 - (filas - 1);
+    if (inicio < 4) inicio = 4;   /* Debajo del título */
+    move(inicio - 1, 0);
     clrtobot();
     attron(COLOR_PAIR(correcto ? COLOR_EXITO : COLOR_ERROR) | A_BOLD);
-    mvprintw(LINES - 3, 2, "%s", texto);
+    dibujar_mensaje(inicio, LINES - 3, texto, 1);
     attroff(COLOR_PAIR(correcto ? COLOR_EXITO : COLOR_ERROR) | A_BOLD);
     if (!conexion_activa)
         mvprintw(LINES - 2, 2, "Presiona ENTER para salir");
     else
-        mvprintw(LINES - 2, 2, correcto ? "Presiona ENTER para continuar"
-                                        : "ENTER: corregir / intentar de nuevo    ESC: regresar");
+        pie(correcto ? "Presiona ENTER para continuar" : "ENTER: corregir / intentar de nuevo    ESC: regresar",
+            correcto ? "ENTER: continuar" : "ENTER: corregir   ESC: regresar");
     curs_set(0);
     refresh();
     wint_t codigo;
     int especial = leer_tecla(&codigo, 0);
-    move(LINES - 3, 0);
+    move(inicio - 1, 0);
     clrtobot();
     return es_escape(especial, codigo);
 }
 
-/* Pregunta Sí/No. Devuelve 1 solo si eligió "Sí". */
+/* Pregunta Sí/No en la parte de abajo, sin borrar lo que hay en pantalla
+ * (así se ve a qué se refiere la pregunta). Devuelve 1 solo si eligió "Sí". */
 static int confirmar(const char *pregunta)
 {
     const char *opciones[] = { "No", "Sí" };
-    titulo("Confirmar");
-    return elegir_opcion(5, pregunta, opciones, 2, 0) == 1;
+    int fila = LINES - 6;   /* Pregunta + 2 opciones + pie */
+    if (fila < 5) fila = 5;
+    attron(COLOR_PAIR(COLOR_MARCO));
+    mvhline(fila - 1, 2, ACS_HLINE, COLS - 4);
+    attroff(COLOR_PAIR(COLOR_MARCO));
+    return elegir_opcion(fila, pregunta, opciones, 2, 0) == 1;
+}
+
+/* Instrucciones en la penúltima fila: el texto largo si cabe en el ancho de
+ * la terminal; si no, el corto (y si tampoco cabe, se recorta). */
+static void pie(const char *largo, const char *corto)
+{
+    const char *texto = ancho_en_pantalla(largo) <= COLS - 4 ? largo : corto;
+    char recorte[ANCHO_FILA] = "";
+    agregar_celda(recorte, sizeof(recorte), texto, COLS - 5);
+    move(LINES - 2, 0);
+    clrtoeol();
+    mvprintw(LINES - 2, 2, "%s", recorte);
 }
 
 /* Menú de pantalla completa. Devuelve la opción elegida (0..n-1).
  * ESC, Ctrl+C o pérdida de conexión devuelven n-1 (la última: "Regresar"). */
 static int menu(const char *nombre, const char *opciones[], int n)
 {
-    int seleccion = 0;
-    if (!conexion_activa || salida_pedida) return n - 1;
+    int seleccion = 0, elegida = -1;   /* -1 = todavía no se elige nada */
+    if (!conexion_activa || salida_pedida || sesion_expulsada) return n - 1;
     curs_set(0);
-    while (1) {
+    while (elegida == -1) {
         titulo(nombre);
         for (int i = 0; i < n; i++) {
             int fila = 5 + i * 2;
@@ -1154,7 +1327,12 @@ static int menu(const char *nombre, const char *opciones[], int n)
             }
         }
         attron(COLOR_PAIR(COLOR_MARCO));
-        mvprintw(LINES - 2, 2, "Flechas: moverse   ENTER: elegir   1-%d: acceso rápido   ESC: regresar", n);
+        {
+            char largo[96], corto[64];
+            snprintf(largo, sizeof(largo), "Flechas: moverse   ENTER: elegir   1-%d: acceso rápido   ESC: regresar", n);
+            snprintf(corto, sizeof(corto), "Flechas  ENTER: elegir  1-%d  ESC: regresar", n);
+            pie(largo, corto);
+        }
         attroff(COLOR_PAIR(COLOR_MARCO));
         refresh();
 
@@ -1162,14 +1340,20 @@ static int menu(const char *nombre, const char *opciones[], int n)
         int especial = leer_tecla(&codigo, 1);
         if (!conexion_activa) {
             mostrar_resultado(0, MENSAJE_SIN_CONEXION);
-            return n - 1;
+            elegida = n - 1;
+        } else if (salida_pedida || sesion_expulsada || es_escape(especial, codigo)) {
+            elegida = n - 1;
+        } else if (es_enter(especial, codigo)) {
+            elegida = seleccion;
+        } else if (especial && codigo == KEY_UP) {
+            seleccion = (seleccion - 1 + n) % n;
+        } else if (especial && codigo == KEY_DOWN) {
+            seleccion = (seleccion + 1) % n;
+        } else if (!especial && codigo >= L'1' && codigo < (wint_t)(L'1' + n)) {
+            elegida = (int)(codigo - L'1');
         }
-        if (salida_pedida || es_escape(especial, codigo)) return n - 1;
-        if (es_enter(especial, codigo)) return seleccion;
-        if (especial && codigo == KEY_UP) seleccion = (seleccion - 1 + n) % n;
-        else if (especial && codigo == KEY_DOWN) seleccion = (seleccion + 1) % n;
-        else if (!especial && codigo >= L'1' && codigo < (wint_t)(L'1' + n)) return (int)(codigo - L'1');
     }
+    return elegida;
 }
 
 /* Lista de opciones dentro de una pantalla (por ejemplo, el tipo de vehículo).
@@ -1177,8 +1361,9 @@ static int menu(const char *nombre, const char *opciones[], int n)
 static int elegir_opcion(int fila, const char *etiqueta, const char *opciones[], int n, int inicial)
 {
     int seleccion = (inicial >= 0 && inicial < n) ? inicial : 0;
+    int elegida = -2;   /* -2 = todavía no se elige; -1 = ESC */
     curs_set(0);
-    while (1) {
+    while (elegida == -2) {
         move(fila, 0);
         clrtobot();
         mvprintw(fila, 2, "%s", etiqueta);
@@ -1187,23 +1372,25 @@ static int elegir_opcion(int fila, const char *etiqueta, const char *opciones[],
             mvprintw(fila + 1 + i, 4, "%c %d) %s", i == seleccion ? '>' : ' ', i + 1, opciones[i]);
             if (i == seleccion) attroff(COLOR_PAIR(COLOR_SELECCION) | A_BOLD);
         }
-        mvprintw(LINES - 2, 2, "Flechas: moverse   ENTER: elegir   1-%d: acceso rápido   ESC: regresar", n);
+        {
+            char largo[96], corto[64];
+            snprintf(largo, sizeof(largo), "Flechas: moverse   ENTER: elegir   1-%d: acceso rápido   ESC: regresar", n);
+            snprintf(corto, sizeof(corto), "Flechas  ENTER: elegir  1-%d  ESC: regresar", n);
+            pie(largo, corto);
+        }
         refresh();
 
         wint_t codigo;
         int especial = leer_tecla(&codigo, 0);
-        int elegida = -2;
         if (salida_pedida || es_escape(especial, codigo)) elegida = -1;
         else if (es_enter(especial, codigo)) elegida = seleccion;
         else if (especial && codigo == KEY_UP) seleccion = (seleccion - 1 + n) % n;
         else if (especial && codigo == KEY_DOWN) seleccion = (seleccion + 1) % n;
         else if (!especial && codigo >= L'1' && codigo < (wint_t)(L'1' + n)) elegida = (int)(codigo - L'1');
-        if (elegida != -2) {
-            move(fila, 0);
-            clrtobot();
-            return elegida;
-        }
     }
+    move(fila, 0);
+    clrtobot();
+    return elegida;
 }
 
 /* Captura un texto visible. Devuelve 1 con ENTER, 0 con ESC. */
@@ -1231,12 +1418,12 @@ static int editar_linea(int fila, const char *etiqueta, char *destino, int maxim
     clrtoeol();
     mvprintw(fila, 2, "%s: ", etiqueta);
     int columna = getcurx(stdscr);
-    move(LINES - 2, 0);
-    clrtoeol();
-    mvprintw(LINES - 2, 2, "ENTER: aceptar    ESC: regresar    Ctrl+U: borrar todo");
+    pie("ENTER: aceptar    ESC: regresar    Ctrl+U: borrar todo",
+        "ENTER: aceptar  ESC: regresar  Ctrl+U: borrar");
     curs_set(1);
 
-    while (1) {
+    int resultado = -1;   /* -1 = editando; 1 = ENTER; 0 = ESC o Ctrl+C */
+    while (resultado == -1) {
         move(fila, columna);
         clrtoeol();
         if (ocultar) for (int i = ancho_en_pantalla(destino); i > 0; i--) addch('*');
@@ -1245,12 +1432,14 @@ static int editar_linea(int fila, const char *etiqueta, char *destino, int maxim
 
         wint_t codigo;
         int especial = leer_tecla(&codigo, 0);
-        if (salida_pedida || es_escape(especial, codigo)) { curs_set(0); return 0; }
-        if (es_enter(especial, codigo))                    { curs_set(0); return 1; }
-        if (es_borrar(especial, codigo)) borrar_ultimo_caracter(destino);
+        if (salida_pedida || es_escape(especial, codigo)) resultado = 0;
+        else if (es_enter(especial, codigo)) resultado = 1;
+        else if (es_borrar(especial, codigo)) borrar_ultimo_caracter(destino);
         else if (!especial && codigo == TECLA_CTRL_U) destino[0] = '\0';
         else if (!especial) agregar_caracter(destino, maximo, codigo);
     }
+    curs_set(0);
+    return resultado;
 }
 
 /* Formulario de varios campos. TAB o flechas cambian de campo; ENTER avanza
@@ -1258,7 +1447,8 @@ static int editar_linea(int fila, const char *etiqueta, char *destino, int maxim
 static int capturar_formulario(const char *titulo_formulario, CampoFormulario campos[], int cantidad)
 {
     int actual = 0;
-    while (1) {
+    int resultado = -1;   /* -1 = capturando; 1 = GUARDAR; 0 = ESC o Ctrl+C */
+    while (resultado == -1) {
         titulo(titulo_formulario);
         for (int i = 0; i < cantidad; i++) {
             int fila = 5 + i * 2;
@@ -1269,7 +1459,8 @@ static int capturar_formulario(const char *titulo_formulario, CampoFormulario ca
             if (i == actual) attroff(COLOR_PAIR(COLOR_SELECCION) | A_BOLD);
             mvprintw(fila + 1, 6, "%s", campos[i].valor);
         }
-        mvprintw(LINES - 2, 2, "TAB/flechas: cambiar campo   ENTER: siguiente (en el último: GUARDAR)   ESC: cancelar");
+        pie("TAB/flechas: cambiar campo   ENTER: siguiente (en el último: GUARDAR)   ESC: cancelar",
+            "TAB: otro campo   ENTER: siguiente / GUARDAR   ESC: cancelar");
         move(6 + actual * 2, 6 + ancho_en_pantalla(campos[actual].valor));
         curs_set(1);
         refresh();
@@ -1277,10 +1468,11 @@ static int capturar_formulario(const char *titulo_formulario, CampoFormulario ca
         wint_t codigo;
         int especial = leer_tecla(&codigo, 0);
         char *valor = campos[actual].valor;
-        if (salida_pedida || es_escape(especial, codigo)) { curs_set(0); return 0; }
-        if (es_enter(especial, codigo)) {
-            if (actual == cantidad - 1) { curs_set(0); return 1; }
-            actual++;
+        if (salida_pedida || es_escape(especial, codigo)) {
+            resultado = 0;
+        } else if (es_enter(especial, codigo)) {
+            if (actual == cantidad - 1) resultado = 1;
+            else actual++;
         } else if (especial && codigo == KEY_UP) {
             actual = (actual - 1 + cantidad) % cantidad;
         } else if ((especial && codigo == KEY_DOWN) || (!especial && codigo == L'\t')) {
@@ -1293,6 +1485,8 @@ static int capturar_formulario(const char *titulo_formulario, CampoFormulario ca
             agregar_caracter(valor, campos[actual].maximo, codigo);
         }
     }
+    curs_set(0);
+    return resultado;
 }
 
 /* Tabla con desplazamiento: muestra las filas que caben y permite moverse
@@ -1308,7 +1502,8 @@ static void mostrar_lista(const char *titulo_pantalla, const char *encabezado,
     char recorte[ANCHO_FILA];
 
     curs_set(0);
-    while (1) {
+    int viendo = 1;   /* 0 al presionar ENTER, ESC o Ctrl+C */
+    while (viendo) {
         titulo(titulo_pantalla);
         recorte[0] = '\0';
         agregar_celda(recorte, sizeof(recorte), encabezado, COLS - 4);
@@ -1323,18 +1518,24 @@ static void mostrar_lista(const char *titulo_pantalla, const char *encabezado,
         }
         int ultima = inicio + visibles < total ? inicio + visibles : total;
         attron(COLOR_PAIR(COLOR_MARCO));
-        if (total > visibles)
-            mvprintw(LINES - 2, 2, "Mostrando %d-%d de %d   Flechas/RePág/AvPág: moverse   ENTER o ESC: regresar",
+        char largo[128], corto[96];
+        if (total > visibles) {
+            snprintf(largo, sizeof(largo), "Mostrando %d-%d de %d   Flechas/RePág/AvPág: moverse   ENTER o ESC: regresar",
                      inicio + 1, ultima, total);
-        else
-            mvprintw(LINES - 2, 2, "Total: %d   ENTER o ESC: regresar", total);
+            snprintf(corto, sizeof(corto), "%d-%d de %d   Flechas/RePág/AvPág   ENTER/ESC: regresar",
+                     inicio + 1, ultima, total);
+        } else {
+            snprintf(largo, sizeof(largo), "Total: %d   ENTER o ESC: regresar", total);
+            snprintf(corto, sizeof(corto), "Total: %d   ENTER/ESC: regresar", total);
+        }
+        pie(largo, corto);
         attroff(COLOR_PAIR(COLOR_MARCO));
         refresh();
 
         wint_t codigo;
         int especial = leer_tecla(&codigo, 0);
-        if (salida_pedida || es_escape(especial, codigo) || es_enter(especial, codigo)) return;
-        if (especial) {
+        if (salida_pedida || es_escape(especial, codigo) || es_enter(especial, codigo)) viendo = 0;
+        else if (especial) {
             if (codigo == KEY_UP) inicio--;
             else if (codigo == KEY_DOWN) inicio++;
             else if (codigo == KEY_PPAGE) inicio -= visibles;
@@ -1345,6 +1546,78 @@ static void mostrar_lista(const char *titulo_pantalla, const char *encabezado,
         if (inicio < 0) inicio = 0;
         if (inicio > maximo_inicio) inicio = maximo_inicio;
     }
+}
+
+/* Guarda el texto de una celda de la tabla que se está armando. */
+static void celda(int fila, int columna, const char *texto)
+{
+    if (fila < 0 || fila >= MAX_REGISTROS || columna < 0 || columna >= MAX_COLUMNAS) return;
+    snprintf(celdas[fila][columna], TAM_CELDA, "%s", texto);
+}
+
+/* Muestra las celdas[0..total-1] como tabla. Cada columna mide lo que su
+ * texto más largo (o su título); si no cabe todo en la terminal, se recortan
+ * primero las columnas más anchas, sin bajar de su mínimo. */
+static void mostrar_tabla(const char *titulo_pantalla, const Columna columnas[], int n_columnas,
+                          int total, int empezar_al_final, const char *si_vacia)
+{
+    static char filas[MAX_REGISTROS][ANCHO_FILA];
+    char encabezado[ANCHO_FILA] = "";
+    int ancho[MAX_COLUMNAS], suma = 0;
+    if (n_columnas > MAX_COLUMNAS) n_columnas = MAX_COLUMNAS;
+    if (total > MAX_REGISTROS) total = MAX_REGISTROS;
+
+    for (int c = 0; c < n_columnas; c++) {
+        ancho[c] = ancho_en_pantalla(columnas[c].titulo);
+        for (int f = 0; f < total; f++) {
+            int w = ancho_en_pantalla(celdas[f][c]);
+            if (w > ancho[c]) ancho[c] = w;
+        }
+        if (ancho[c] < columnas[c].minimo) ancho[c] = columnas[c].minimo;
+        suma += ancho[c];
+    }
+    /* Espacio disponible: la pantalla menos márgenes y un espacio entre columnas */
+    int sobra = suma - (COLS - 4 - n_columnas);
+    int se_puede = 1;
+    while (sobra > 0 && se_puede) {
+        int mas_ancha = -1;
+        for (int c = 0; c < n_columnas; c++)
+            if (ancho[c] > columnas[c].minimo && (mas_ancha < 0 || ancho[c] > ancho[mas_ancha])) mas_ancha = c;
+        if (mas_ancha < 0) se_puede = 0;   /* Todas en su mínimo: el resto se corta a la derecha */
+        else { ancho[mas_ancha]--; sobra--; }
+    }
+
+    for (int c = 0; c < n_columnas; c++) agregar_celda(encabezado, sizeof(encabezado), columnas[c].titulo, ancho[c]);
+    for (int f = 0; f < total; f++) {
+        filas[f][0] = '\0';
+        for (int c = 0; c < n_columnas; c++) agregar_celda(filas[f], ANCHO_FILA, celdas[f][c], ancho[c]);
+    }
+    mostrar_lista(titulo_pantalla, encabezado, filas, total, empezar_al_final, si_vacia);
+}
+
+/* Datos de apoyo que manda el servidor (seguidos, terminan en id 0). */
+static const Propietario *propietario_de_apoyo(int id)
+{
+    const Propietario *encontrado = NULL;
+    for (int i = 0; i < MAX_REGISTROS && memoria->propietarios[i].id != 0 && !encontrado; i++)
+        if (memoria->propietarios[i].id == id) encontrado = &memoria->propietarios[i];
+    return encontrado;
+}
+
+static const Vehiculo *vehiculo_de_apoyo(int id)
+{
+    const Vehiculo *encontrado = NULL;
+    for (int i = 0; i < MAX_REGISTROS && memoria->vehiculos[i].id != 0 && !encontrado; i++)
+        if (memoria->vehiculos[i].id == id) encontrado = &memoria->vehiculos[i];
+    return encontrado;
+}
+
+/* "Nombre Apellidos" del propietario, o "-" si no se encuentra. */
+static void nombre_de_propietario(int id, char *destino, size_t capacidad)
+{
+    const Propietario *p = propietario_de_apoyo(id);
+    if (p) snprintf(destino, capacidad, "%s %s", p->nombre, p->apellidos);
+    else snprintf(destino, capacidad, "-");
 }
 
 /* Agrega "texto" a "fila" ocupando exactamente "ancho" columnas en pantalla
@@ -1423,20 +1696,23 @@ static void borrar_ultimo_caracter(char *texto)
  * Como getch tiene timeout, aquí se revisa periódicamente:
  *   - Ctrl+C (salida_pedida): se devuelve ESC para que todo regrese.
  *   - Si vigilar_servidor es 1 y el servidor murió: también se devuelve ESC.
+ *   - Si el admin eliminó o cambió la cuenta de esta sesión: también ESC
+ *     (todas las pantallas regresan hasta la bienvenida).
  */
 static int leer_tecla(wint_t *codigo, int vigilar_servidor)
 {
-    while (1) {
-        int resultado = get_wch(codigo);
-        if (resultado == KEY_CODE_YES) return 1;
-        if (resultado == OK) return 0;
-        /* ERR: se acabó el timeout sin tecla */
-        if (vigilar_servidor && conexion_activa && !cliente_servidor_activo()) conexion_activa = 0;
-        if (salida_pedida || (vigilar_servidor && !conexion_activa)) {
-            *codigo = TECLA_ESC;
-            return 0;
-        }
+    int resultado = ERR;   /* ERR = todavía no hay tecla (getch tiene timeout) */
+    while (resultado == ERR && !salida_pedida && !sesion_expulsada && !(vigilar_servidor && !conexion_activa)) {
+        resultado = get_wch(codigo);
+        if (resultado == ERR && vigilar_servidor && conexion_activa && !cliente_servidor_activo())
+            conexion_activa = 0;
+        if (resultado == ERR && rol_actual != ROL_SIN_SESION && memoria->sesion_cerrada)
+            sesion_expulsada = 1;
     }
+    if (resultado == KEY_CODE_YES) return 1;
+    if (resultado == OK) return 0;
+    *codigo = TECLA_ESC;   /* Ctrl+C, servidor caído o sesión cerrada: se comporta como ESC */
+    return 0;
 }
 
 static int es_enter(int especial, wint_t codigo)

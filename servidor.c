@@ -7,7 +7,7 @@
  *   - Crea la memoria compartida de control (memoria.c).
  *   - Por cada cliente que se conecta crea un HILO que lo atiende.
  *   - Cada hilo espera pedidos, revisa permisos, ejecuta la operación
- *     y guarda los cambios en los archivos .dat (archivos.c).
+ *     y guarda los cambios en los archivos de texto .txt (archivos.c).
  *
  * Concurrencia:
  *   - rwlock_datos: varios hilos pueden LEER archivos al mismo tiempo,
@@ -48,10 +48,10 @@
 
 /* ===================== 1. Constantes y variables globales ===================== */
 
-/* Cuenta que se crea la primera vez (cuando usuarios.dat no existe).
+/* Cuenta que se crea la primera vez (cuando usuarios.txt no existe).
  * Si cambias la contraseña aquí, cámbiala también en el README. */
 #define USUARIO_ADMIN_INICIAL "admin"
-#define CLAVE_ADMIN_INICIAL   "Admin-Emilio123!"
+#define CLAVE_ADMIN_INICIAL   "admin"
 
 #define ARCHIVO_BITACORA      "control_vehicular.log"
 #define ESPERA_PETICION_MS    1000   /* Cada cuánto revisa el hilo si el cliente sigue vivo */
@@ -66,6 +66,17 @@ typedef struct {
 
 static volatile sig_atomic_t corriendo = 1;      /* Se pone en 0 con Ctrl+C */
 static _Thread_local Sesion sesion;               /* Una por hilo */
+
+/* Sesiones abiertas de TODOS los clientes (una por lugar del área de control).
+ * Sirve para cerrar la sesión de una cuenta que el admin elimina o cambia
+ * mientras esa persona está conectada. */
+typedef struct {
+    Memoria *memoria;                /* NULL si el lugar está libre */
+    Sesion sesion;
+} SesionAbierta;
+static SesionAbierta sesiones_abiertas[MAX_CLIENTES];
+static pthread_mutex_t mutex_sesiones = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local int mi_lugar = -1;           /* Lugar del cliente de este hilo */
 
 static FILE *archivo_bitacora = NULL;
 static pthread_rwlock_t rwlock_datos = PTHREAD_RWLOCK_INITIALIZER;
@@ -84,11 +95,16 @@ static void sumar_trabajador(void);
 static void restar_trabajador(void);
 static void esperar_todos_los_trabajadores(void);
 static void crear_admin_si_no_hay_usuarios(void);
+static void restablecer_clave_admin(void);
+static void ajustar_cuentas_a_boleta(void);
 
 /* 5. Despacho y permisos */
 static void ejecutar_operacion(pid_t pid_cliente);
 static const char *motivo_para_negar(int operacion);
 static int sesion_sigue_valida(void);
+static int cuenta_sigue_igual(const Usuario cuentas[], int total, const Sesion *s);
+static void publicar_mi_sesion(void);
+static void cerrar_sesiones_invalidas(void);
 static int operacion_solo_lectura(int operacion);
 
 /* 6. Sesión */
@@ -97,11 +113,11 @@ static void cerrar_sesion(void);
 static void limpiar_sesion(void);
 
 /* 7. Propietarios */
-static void alta_propietario(void);
 static void lista_propietarios(void);
 static void buscar_propietario(void);
 static void validar_propietario_publico(void);
 static void modificar_propietario(void);
+static void eliminar_propietario_solicitado(void);
 static void actualizar_datos_perfil(void);
 
 /* 8. Vehículos */
@@ -144,7 +160,12 @@ static int  buscar_propietario_por_id(const Propietario lista[], int total, int 
 static int  buscar_propietario_por_identificador(const Propietario lista[], int total, const char *identificador);
 static int  buscar_usuario(const Usuario lista[], int total, const char *nombre);
 static int  buscar_usuario_sin_mayusculas(const Usuario lista[], int total, const char *nombre);
+static int  buscar_cuenta_de_propietario(const Usuario lista[], int total, int id_propietario);
+static int  nombre_ocupado_por_otra(const Usuario lista[], int total, const char *nombre, int excepto);
 static int  contar_administradores(const Usuario lista[], int total);
+static int  propietario_pendiente(int id_propietario);
+static int  llenar_datos_de_apoyo(int con_vehiculos);
+static int  propietario_sin_vehiculos(int id_propietario);
 static int  siguiente_id_propietario(const Propietario lista[], int total);
 static int  siguiente_id_vehiculo(const Vehiculo lista[], int total);
 
@@ -163,8 +184,21 @@ int main(void)
     signal(SIGINT, detener);
     signal(SIGTERM, detener);
 
+    /* Datos de versiones anteriores (.dat binarios) -> archivos de texto */
+    int usuarios_convertidos = 0;
+    int convertidos = convertir_archivos_dat(&usuarios_convertidos);
+    if (convertidos < 0) {
+        fprintf(stderr, "Revisa los archivos .dat antes de iniciar el servidor.\n");
+        servidor_destruir_ipc();
+        return 1;
+    }
+    if (convertidos > 0)
+        printf("Se convirtieron %d archivos .dat a texto (.txt).\n", convertidos);
+
     pthread_rwlock_wrlock(&rwlock_datos);
+    if (usuarios_convertidos) restablecer_clave_admin();
     crear_admin_si_no_hay_usuarios();
+    ajustar_cuentas_a_boleta();
     pthread_rwlock_unlock(&rwlock_datos);
 
     printf("Servidor iniciado. Esperando clientes (máximo %d). Ctrl+C para cerrar.\n", MAX_CLIENTES);
@@ -233,6 +267,8 @@ static void *atender_cliente(void *argumento)
     ConexionCliente *conexion = argumento;
     memoria = conexion->memoria_cliente;   /* "memoria" es _Thread_local */
     limpiar_sesion();
+    mi_lugar = conexion->indice_slot;
+    publicar_mi_sesion();
 
     while (corriendo && proceso_activo(conexion->pid_cliente)) {
         int llegada = esperar_semaforo(conexion->semaforo_peticion, ESPERA_PETICION_MS);
@@ -254,6 +290,9 @@ static void *atender_cliente(void *argumento)
 
     printf("Cliente desconectado (PID %ld).\n", (long)conexion->pid_cliente);
     fflush(stdout);
+    pthread_mutex_lock(&mutex_sesiones);
+    memset(&sesiones_abiertas[mi_lugar], 0, sizeof(sesiones_abiertas[mi_lugar]));
+    pthread_mutex_unlock(&mutex_sesiones);
     memoria = NULL;
     servidor_liberar_cliente(conexion);
     free(conexion);
@@ -304,6 +343,79 @@ static void crear_admin_si_no_hay_usuarios(void)
         fprintf(stderr, "No se pudo crear la cuenta de administrador inicial.\n");
 }
 
+/* Al pasar los usuarios de .dat a .txt, la cuenta "admin" toma la contraseña
+ * inicial del README (las demás cuentas conservan la suya). */
+static void restablecer_clave_admin(void)
+{
+    Usuario lista[MAX_REGISTROS];
+    int total = leer_usuarios(lista);
+    int i = total > 0 ? buscar_usuario_sin_mayusculas(lista, total, USUARIO_ADMIN_INICIAL) : -1;
+    if (i < 0 || lista[i].rol != ROL_ADMIN) return;
+    Usuario cambiado = lista[i];
+    if (generar_hash_clave(CLAVE_ADMIN_INICIAL, cambiado.clave_hash) == 0 &&
+        reemplazar_usuario(lista[i].nombre, &cambiado) == 0)
+        printf("La cuenta \"%s\" ahora usa la contraseña del README.\n", lista[i].nombre);
+    else
+        fprintf(stderr, "No se pudo cambiar la contraseña de \"%s\".\n", lista[i].nombre);
+}
+
+/* Las cuentas de usuario se identifican con la boleta de su propietario y
+ * cada propietario tiene UNA sola cuenta. Al iniciar, el servidor ajusta un
+ * archivo de usuarios creado con una versión anterior:
+ *   - Si un propietario tiene varias cuentas, se conserva la primera ACTIVA
+ *     (o la primera pendiente si no hay activas) y las demás se eliminan.
+ *   - El nombre de cada cuenta de usuario pasa a ser la boleta.
+ * Todo lo que cambia se avisa en la terminal. */
+static void ajustar_cuentas_a_boleta(void)
+{
+    Usuario lista[MAX_REGISTROS], quedan[MAX_REGISTROS];
+    Propietario propietarios[MAX_REGISTROS];
+    int conservar[MAX_REGISTROS] = {0};
+    int dueno_ocupado[MAX_REGISTROS + 1] = {0};
+    int total = leer_usuarios(lista);
+    int num_propietarios = leer_propietarios(propietarios);
+    if (total <= 0 || num_propietarios < 0) return;
+
+    /* 1) Una cuenta por propietario: primero se reparten las activas, luego las pendientes */
+    const int pasadas[2] = { CUENTA_ACTIVA, CUENTA_PENDIENTE };
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < total; i++) {
+            if (lista[i].estado != pasadas[k]) continue;
+            int id = lista[i].id_propietario;
+            if (lista[i].rol != ROL_USUARIO || id < 1 || id > MAX_REGISTROS) {
+                conservar[i] = 1;
+            } else if (dueno_ocupado[id]) {
+                printf("Aviso: se eliminó la cuenta \"%s\" porque su propietario (ID %d) ya tiene otra.\n",
+                       lista[i].nombre, id);
+            } else {
+                dueno_ocupado[id] = 1;
+                conservar[i] = 1;
+            }
+        }
+    }
+    int n = 0;
+    for (int i = 0; i < total; i++) if (conservar[i]) quedan[n++] = lista[i];
+    int cambios = n != total;
+
+    /* 2) El nombre de cada cuenta de usuario es la boleta de su propietario */
+    for (int i = 0; i < n; i++) {
+        if (quedan[i].rol != ROL_USUARIO) continue;
+        int dueno = buscar_propietario_por_id(propietarios, num_propietarios, quedan[i].id_propietario);
+        if (dueno < 0 || strcmp(quedan[i].nombre, propietarios[dueno].identificador) == 0) continue;
+        if (nombre_ocupado_por_otra(quedan, n, propietarios[dueno].identificador, i)) {
+            printf("Aviso: la cuenta \"%s\" no se pudo renombrar a %s (ese nombre ya existe).\n",
+                   quedan[i].nombre, propietarios[dueno].identificador);
+            continue;
+        }
+        printf("La cuenta \"%s\" ahora inicia sesión con la boleta %s.\n",
+               quedan[i].nombre, propietarios[dueno].identificador);
+        snprintf(quedan[i].nombre, sizeof(quedan[i].nombre), "%s", propietarios[dueno].identificador);
+        cambios = 1;
+    }
+    if (cambios && guardar_todos_los_usuarios(quedan, n) != 0)
+        fprintf(stderr, "No se pudieron guardar los ajustes de las cuentas.\n");
+}
+
 /* ===================== 5. Despacho de operaciones y permisos ===================== */
 
 /* Revisa permisos y llama a la función de la operación pedida. */
@@ -319,7 +431,6 @@ static void ejecutar_operacion(pid_t pid_cliente)
         switch (operacion) {
         case INICIAR_SESION:          iniciar_sesion(); break;
         case CERRAR_SESION:           cerrar_sesion(); break;
-        case ALTA_PROPIETARIO:        alta_propietario(); break;
         case LISTA_PROPIETARIOS:      lista_propietarios(); break;
         case BUSCAR_PROPIETARIO:      buscar_propietario(); break;
         case VALIDAR_PROPIETARIO:     validar_propietario_publico(); break;
@@ -337,24 +448,33 @@ static void ejecutar_operacion(pid_t pid_cliente)
         case ELIMINAR_USUARIO:        eliminar_usuario_solicitado(); break;
         case CONSULTAR_TOKEN:         consultar_token(); break;
         case VALIDAR_CUENTA:          validar_cuenta(); break;
+        case ELIMINAR_PROPIETARIO:    eliminar_propietario_solicitado(); break;
         default:                      responder(0, "Operación desconocida"); break;
         }
     }
+    publicar_mi_sesion();
+    /* Si el admin cambió datos, las sesiones de cuentas eliminadas o cambiadas se cierran */
+    if (sesion.rol == ROL_ADMIN && memoria->correcto && !operacion_solo_lectura(operacion))
+        cerrar_sesiones_invalidas();
 
     /* Mostrar en pantalla y guardar en bitácora quién hizo qué */
     char linea[TAM_MENSAJE + 96];
     snprintf(linea, sizeof(linea), "PID %ld | usuario=%s | operación %d | %s",
              (long)pid_cliente, sesion.usuario[0] ? sesion.usuario : "-", operacion,
              memoria->mensaje[0] ? memoria->mensaje : "OK");
+    for (char *c = linea; *c != '\0'; c++)
+        if (*c == '\n') *c = ' ';   /* Los errores vienen en varias líneas */
     printf("%s\n", linea);
     fflush(stdout);
     registrar_evento(memoria->correcto ? "INFO" : "WARN", linea);
 }
 
 /* Devuelve NULL si la operación está permitida, o el motivo para negarla.
- *   - Sin sesión: solo iniciar sesión, crear cuenta (queda pendiente) y validar propietario.
+ *   - Sin sesión: solo iniciar sesión, revisar si una boleta está libre y
+ *     crear cuenta con sus datos (queda pendiente hasta que el admin la valida).
  *   - Usuario normal: ver lo suyo y modificar su perfil.
- *   - Administrador: todo (incluye activar cuentas con su token). */
+ *   - Administrador: todo menos crear cuentas (las crea cada persona y él las
+ *     valida con su token). */
 static const char *motivo_para_negar(int operacion)
 {
     if (operacion == INICIAR_SESION || operacion == CERRAR_SESION) return NULL;
@@ -376,6 +496,8 @@ static const char *motivo_para_negar(int operacion)
             return NULL;
         return "Acceso restringido: solicita apoyo al administrador";
     case ROL_ADMIN:
+        if (operacion == CREAR_USUARIO)
+            return "Cada persona crea su cuenta desde \"Crear cuenta\", sin iniciar sesión";
         return NULL;
     default:
         return "Sesión no válida";
@@ -383,15 +505,50 @@ static const char *motivo_para_negar(int operacion)
 }
 
 /* Comprueba en el archivo que la cuenta de la sesión sigue igual
- * (no la borraron ni le cambiaron el rol o el propietario). */
+ * (no la borraron ni le cambiaron el nombre, el rol o el propietario). */
 static int sesion_sigue_valida(void)
 {
     Usuario cuentas[MAX_REGISTROS];
     int total = leer_usuarios(cuentas);
-    if (total < 0) return 0;
-    int i = buscar_usuario(cuentas, total, sesion.usuario);
-    return i >= 0 && cuentas[i].rol == sesion.rol && cuentas[i].id_propietario == sesion.id_propietario &&
+    return total >= 0 && cuenta_sigue_igual(cuentas, total, &sesion);
+}
+
+static int cuenta_sigue_igual(const Usuario cuentas[], int total, const Sesion *s)
+{
+    int i = buscar_usuario(cuentas, total, s->usuario);
+    return i >= 0 && cuentas[i].rol == s->rol && cuentas[i].id_propietario == s->id_propietario &&
            cuentas[i].estado == CUENTA_ACTIVA;
+}
+
+/* Copia la sesión de este hilo a la lista de sesiones abiertas. */
+static void publicar_mi_sesion(void)
+{
+    if (mi_lugar < 0 || mi_lugar >= MAX_CLIENTES) return;
+    pthread_mutex_lock(&mutex_sesiones);
+    sesiones_abiertas[mi_lugar].memoria = memoria;
+    sesiones_abiertas[mi_lugar].sesion = sesion;
+    pthread_mutex_unlock(&mutex_sesiones);
+}
+
+/* Avisa a cada cliente cuya cuenta ya no existe o cambió: su cliente lo
+ * detecta (memoria->sesion_cerrada) y regresa a la pantalla de bienvenida. */
+static void cerrar_sesiones_invalidas(void)
+{
+    Usuario cuentas[MAX_REGISTROS];
+    int total = leer_usuarios(cuentas);
+    if (total < 0) return;
+    pthread_mutex_lock(&mutex_sesiones);
+    for (int i = 0; i < MAX_CLIENTES; i++) {
+        SesionAbierta *abierta = &sesiones_abiertas[i];
+        if (i == mi_lugar || abierta->memoria == NULL || abierta->sesion.rol == ROL_SIN_SESION) continue;
+        if (!cuenta_sigue_igual(cuentas, total, &abierta->sesion)) {
+            abierta->memoria->sesion_cerrada = 1;
+            printf("Se cerró la sesión de \"%s\": su cuenta fue eliminada o cambió.\n", abierta->sesion.usuario);
+            memset(&abierta->sesion, 0, sizeof(abierta->sesion));
+            abierta->sesion.rol = ROL_SIN_SESION;
+        }
+    }
+    pthread_mutex_unlock(&mutex_sesiones);
 }
 
 /* Las operaciones que solo leen pueden ejecutarse al mismo tiempo. */
@@ -421,10 +578,13 @@ static void iniciar_sesion(void)
     limpiar_sesion();
     memoria->rol = ROL_SIN_SESION;
     memoria->id_propietario_sesion = 0;
+    memoria->sesion_cerrada = 0;
     memset(memoria->token, 0, sizeof(memoria->token));
 
     int total = leer_usuarios(lista);
-    int i = total >= 0 ? buscar_usuario(lista, total, memoria->usuario) : -1;
+    /* Se entra con la boleta (usuarios) o con el nombre de la cuenta (administradores).
+     * No importan mayúsculas: los nombres no se repiten ni ignorándolas. */
+    int i = total >= 0 ? buscar_usuario_sin_mayusculas(lista, total, memoria->usuario) : -1;
     int clave_correcta = i >= 0 && verificar_hash_clave(memoria->contrasena, lista[i].clave_hash);
 
     if (total < 0) {
@@ -440,6 +600,7 @@ static void iniciar_sesion(void)
         /* Contraseña correcta: solo el dueño de la cuenta llega aquí,
          * así que se le puede volver a mostrar su token. */
         char visible[TAM_TOKEN_VISIBLE];
+        snprintf(memoria->usuario, sizeof(memoria->usuario), "%s", lista[i].nombre);
         snprintf(memoria->token, sizeof(memoria->token), "%s", lista[i].token);
         formatear_token(lista[i].token, visible);
         char texto[TAM_MENSAJE];
@@ -451,6 +612,7 @@ static void iniciar_sesion(void)
         sesion.rol = lista[i].rol;
         sesion.id_propietario = lista[i].id_propietario;
         snprintf(sesion.usuario, sizeof(sesion.usuario), "%s", lista[i].nombre);
+        snprintf(memoria->usuario, sizeof(memoria->usuario), "%s", lista[i].nombre);   /* Como está guardado */
         memoria->rol = sesion.rol;
         memoria->id_propietario_sesion = sesion.id_propietario;
         responder(1, sesion.rol == ROL_ADMIN ? "Sesión iniciada como administrador"
@@ -474,32 +636,6 @@ static void limpiar_sesion(void)
 }
 
 /* ===================== 7. Propietarios ===================== */
-
-static void alta_propietario(void)
-{
-    Propietario p = memoria->propietario;
-    Propietario lista[MAX_REGISTROS];
-    char texto[TAM_MENSAJE];
-
-    terminar_textos_propietario(&p);
-    const char *error = error_en_propietario(&p);
-    if (error) { responder(0, error); return; }
-    convertir_mayusculas(p.identificador);
-
-    int total = leer_propietarios(lista);
-    if (total < 0) { responder(0, "No se pudo leer el archivo de propietarios"); return; }
-    if (buscar_propietario_por_identificador(lista, total, p.identificador) >= 0) {
-        snprintf(texto, sizeof(texto), "Ya existe un propietario con el identificador %s", p.identificador);
-        responder(0, texto);
-        return;
-    }
-    if (total >= MAX_REGISTROS) { responder(0, "Ya no hay espacio para más propietarios"); return; }
-
-    p.id = siguiente_id_propietario(lista, total);
-    if (guardar_propietario(&p) == -1) { responder(0, "No se pudo guardar en el archivo"); return; }
-    snprintf(texto, sizeof(texto), "Propietario registrado con ID %d", p.id);
-    responder(1, texto);
-}
 
 /* Admin: todos los propietarios. Usuario: solo el suyo. */
 static void lista_propietarios(void)
@@ -528,32 +664,45 @@ static void buscar_propietario(void)
     responder(1, "Propietario encontrado");
 }
 
-/* Sin sesión: solo dice si el propietario existe (no devuelve sus datos). */
+/* Sin sesión, paso 1 de "Crear cuenta": revisa que la boleta tenga el formato
+ * del tipo elegido y que no tenga cuenta (no devuelve datos).
+ *   total = 0: nadie la ha registrado (la persona escribirá sus datos).
+ *   total = 1: ya está registrada sin cuenta (solo falta la contraseña). */
 static void validar_propietario_publico(void)
 {
     Propietario lista[MAX_REGISTROS];
+    Usuario cuentas[MAX_REGISTROS];
+    memoria->total = 0;
     const char *identificador = memoria->propietario.identificador;
+    int tipo = memoria->propietario.tipo;
     terminar_texto(memoria->propietario.identificador, sizeof(memoria->propietario.identificador));
-    if (!identificador_valido(identificador)) {
-        responder(0, "El identificador debe tener al menos 3 caracteres alfanuméricos");
-        return;
-    }
+    if (tipo < 0 || tipo >= NUM_TIPOS_PROPIETARIO) { responder(0, "Tipo: elige uno de la lista."); return; }
+    const char *error = error_en_boleta(tipo, identificador);
+    if (error) { responder(0, error); return; }
     int total = leer_propietarios(lista);
-    if (total < 0) { responder(0, "No se pudo leer el archivo de propietarios"); return; }
-    if (buscar_propietario_por_identificador(lista, total, identificador) >= 0)
-        responder(1, "Propietario verificado");
-    else
-        responder(0, "No existe ese propietario. Pide al administrador que lo registre primero.");
+    int num_cuentas = leer_usuarios(cuentas);
+    if (total < 0 || num_cuentas < 0) { responder(0, "No se pudieron leer los archivos de propietarios o usuarios"); return; }
+    int i = buscar_propietario_por_identificador(lista, total, identificador);
+    if (i < 0) {
+        responder(1, "Boleta disponible");
+    } else if (buscar_cuenta_de_propietario(cuentas, num_cuentas, lista[i].id) >= 0) {
+        responder(0, "Esa boleta ya tiene una cuenta. Si no la creaste tú, acude al administrador.");
+    } else {
+        memoria->total = 1;
+        responder(1, "Tu boleta ya está registrada: solo falta crear tu contraseña");
+    }
 }
 
 static void modificar_propietario(void)
 {
     Propietario p = memoria->propietario;
     Propietario lista[MAX_REGISTROS];
+    Usuario cuentas[MAX_REGISTROS];
     terminar_textos_propietario(&p);
 
     int total = leer_propietarios(lista);
-    if (total < 0) { responder(0, "No se pudo leer el archivo de propietarios"); return; }
+    int num_cuentas = leer_usuarios(cuentas);
+    if (total < 0 || num_cuentas < 0) { responder(0, "No se pudieron leer los archivos de propietarios o usuarios"); return; }
     if (buscar_propietario_por_id(lista, total, p.id) < 0) {
         responder(0, "No existe un propietario con ese ID");
         return;
@@ -567,8 +716,48 @@ static void modificar_propietario(void)
         responder(0, "Ese identificador ya pertenece a otro propietario");
         return;
     }
+    /* Su cuenta (si tiene) se llama como la boleta: se renombra junto con ella */
+    int cuenta = buscar_cuenta_de_propietario(cuentas, num_cuentas, p.id);
+    int renombrar = cuenta >= 0 && strcmp(cuentas[cuenta].nombre, p.identificador) != 0;
+    if (renombrar && nombre_ocupado_por_otra(cuentas, num_cuentas, p.identificador, cuenta)) {
+        responder(0, "Esa boleta coincide con el nombre de otra cuenta");
+        return;
+    }
     if (actualizar_propietario(&p) == -1) { responder(0, "No se pudo actualizar el archivo"); return; }
+    if (renombrar) {
+        Usuario renombrada = cuentas[cuenta];
+        snprintf(renombrada.nombre, sizeof(renombrada.nombre), "%s", p.identificador);
+        if (reemplazar_usuario(cuentas[cuenta].nombre, &renombrada) != 0) {
+            responder(0, "Propietario actualizado, pero no se pudo cambiar la boleta de su cuenta");
+            return;
+        }
+        responder(1, "Propietario actualizado. Su cuenta ahora inicia sesión con la nueva boleta.");
+        return;
+    }
     responder(1, "Propietario actualizado correctamente");
+}
+
+/* Admin: borra al propietario, su cuenta (si tiene) y sus vehículos.
+ * El historial de entradas y salidas se conserva (guarda la placa). */
+static void eliminar_propietario_solicitado(void)
+{
+    Propietario lista[MAX_REGISTROS];
+    Usuario cuentas[MAX_REGISTROS];
+    char texto[TAM_MENSAJE];
+    int total = leer_propietarios(lista);
+    int num_cuentas = leer_usuarios(cuentas);
+    if (total < 0 || num_cuentas < 0) { responder(0, "No se pudieron leer los archivos de propietarios o usuarios"); return; }
+    int i = buscar_propietario_por_id(lista, total, memoria->propietario.id);
+    if (i < 0) { responder(0, "No existe un propietario con ese ID"); return; }
+
+    int cuenta = buscar_cuenta_de_propietario(cuentas, num_cuentas, lista[i].id);
+    if (cuenta >= 0 && eliminar_usuario(cuentas[cuenta].nombre) != 0) { responder(0, "No se pudo eliminar su cuenta"); return; }
+    int vehiculos = eliminar_vehiculos_de_propietario(lista[i].id);
+    if (vehiculos < 0) { responder(0, "No se pudieron eliminar sus vehículos"); return; }
+    if (eliminar_propietario(lista[i].id) != 0) { responder(0, "No se pudo eliminar el propietario"); return; }
+    snprintf(texto, sizeof(texto), "Propietario %s eliminado%s y %d vehículo(s).", lista[i].identificador,
+             cuenta >= 0 ? " con su cuenta" : "", vehiculos);
+    responder(1, texto);
 }
 
 /* Un usuario normal cambia SUS datos personales (no el tipo ni el identificador). */
@@ -623,7 +812,13 @@ static void alta_vehiculo(void)
         return;
     }
     if (buscar_propietario_por_id(propietarios, num_propietarios, v.id_propietario) < 0) {
-        responder(0, "El propietario no existe");
+        char texto[96];
+        snprintf(texto, sizeof(texto), "No existe un propietario con el ID %d", v.id_propietario);
+        responder(0, texto);
+        return;
+    }
+    if (propietario_pendiente(v.id_propietario)) {
+        responder(0, "Ese propietario aún no está validado: valida primero su cuenta con el token");
         return;
     }
     if (total >= MAX_REGISTROS) { responder(0, "Ya no hay espacio para más vehículos"); return; }
@@ -636,7 +831,7 @@ static void alta_vehiculo(void)
 }
 
 /* Admin: todos. Usuario: solo los suyos.
- * Además llena propietarios[id - 1] para que el cliente muestre el nombre del dueño. */
+ * Además manda los propietarios (datos de apoyo) para mostrar el nombre del dueño. */
 static void lista_vehiculos(void)
 {
     Vehiculo todos[MAX_REGISTROS];
@@ -649,11 +844,10 @@ static void lista_vehiculos(void)
         return;
     }
     memset(memoria->propietarios, 0, sizeof(memoria->propietarios));
-    for (int i = 0; i < num_propietarios; i++) {
-        int id = propietarios[i].id;
-        if (id >= 1 && id <= MAX_REGISTROS && (sesion.rol == ROL_ADMIN || id == sesion.id_propietario))
-            memoria->propietarios[id - 1] = propietarios[i];
-    }
+    int n = 0;
+    for (int i = 0; i < num_propietarios; i++)
+        if (sesion.rol == ROL_ADMIN || propietarios[i].id == sesion.id_propietario)
+            memoria->propietarios[n++] = propietarios[i];
     for (int i = 0; i < total; i++) {
         if (sesion.rol == ROL_ADMIN || todos[i].id_propietario == sesion.id_propietario)
             memoria->vehiculos[memoria->total++] = todos[i];
@@ -676,9 +870,16 @@ static void modificar_vehiculo(void)
     }
     int existe = 0;
     for (int i = 0; i < total; i++) if (lista[i].id == v.id) existe = 1;
-    if (!existe) { responder(0, "No existe un vehículo con ese ID"); return; }
+    if (!existe) {
+        char texto[96];
+        snprintf(texto, sizeof(texto), "No existe un vehículo con el ID %d", v.id);
+        responder(0, texto);
+        return;
+    }
     if (buscar_propietario_por_id(propietarios, num_propietarios, v.id_propietario) < 0) {
-        responder(0, "El propietario no existe");
+        char texto[96];
+        snprintf(texto, sizeof(texto), "No existe un propietario con el ID %d", v.id_propietario);
+        responder(0, texto);
         return;
     }
     const char *error = error_en_vehiculo(&v);
@@ -744,19 +945,24 @@ static void registrar_movimiento(void)
     int total = leer_movimientos(historial);
     if (total < 0) { responder(0, "No se pudo leer el historial de movimientos"); return; }
     if (total >= MAX_REGISTROS) { responder(0, "El historial alcanzó su capacidad máxima"); return; }
-    int esta_dentro = 0;
-    for (int i = total - 1; i >= 0; i--) {
-        if (historial[i].id_vehiculo == m.id_vehiculo) {
-            esta_dentro = historial[i].tipo == MOVIMIENTO_ENTRADA;
-            break;
-        }
-    }
+    int ultimo = -1;   /* Último movimiento de este vehículo */
+    for (int i = total - 1; i >= 0 && ultimo < 0; i--)
+        if (historial[i].id_vehiculo == m.id_vehiculo) ultimo = i;
+    int esta_dentro = ultimo >= 0 && historial[ultimo].tipo == MOVIMIENTO_ENTRADA;
     if (m.tipo == MOVIMIENTO_ENTRADA && esta_dentro) {
-        responder(0, "El vehículo ya se encuentra dentro");
+        char texto[TAM_MENSAJE];
+        snprintf(texto, sizeof(texto), "El vehículo %s ya está dentro: entró el %s y no tiene salida registrada.",
+                 m.placa, historial[ultimo].fecha);
+        responder(0, texto);
         return;
     }
     if (m.tipo == MOVIMIENTO_SALIDA && !esta_dentro) {
-        responder(0, "El vehículo no tiene una entrada registrada");
+        char texto[TAM_MENSAJE];
+        if (ultimo < 0)
+            snprintf(texto, sizeof(texto), "El vehículo %s no está dentro: nunca ha registrado una entrada.", m.placa);
+        else
+            snprintf(texto, sizeof(texto), "El vehículo %s no está dentro: su última salida fue el %s.", m.placa, historial[ultimo].fecha);
+        responder(0, texto);
         return;
     }
 
@@ -783,6 +989,8 @@ static void lista_movimientos(void)
         responder(0, "No se pudo leer el historial de movimientos");
         return;
     }
+    /* Vehículos y dueños, para mostrar el tipo y el dueño de cada movimiento */
+    if (!llenar_datos_de_apoyo(1)) { responder(0, "No se pudieron leer los vehículos o propietarios"); return; }
     responder(1, "");
 }
 
@@ -798,12 +1006,13 @@ static int tomar_contrasena_nueva(char clave[TAM_CLAVE])
     return valida;
 }
 
-/* Crear cuenta (sin sesión o por el admin). Siempre crea ROL_USUARIO.
- *   - Si la crea el admin: queda ACTIVA de una vez.
- *   - Si la crea alguien sin sesión: queda PENDIENTE con un token. La persona
- *     lleva el token y su credencial al admin, que comprueba que de verdad es
- *     el propietario y la activa (CONSULTAR_TOKEN + VALIDAR_CUENTA). Así nadie
- *     puede usar la boleta de otra persona para ver sus datos. */
+/* Crear cuenta (solo sin sesión). La persona escribe SUS datos de propietario
+ * y una contraseña. Se guardan los datos y una cuenta ROL_USUARIO PENDIENTE,
+ * con la boleta como nombre y un token. Si la boleta ya estaba registrada y
+ * no tiene cuenta, la cuenta se liga a ese registro (los datos escritos se
+ * ignoran: se conservan los guardados). La persona lleva el token y su
+ * credencial al admin, que revisa los datos y los valida (CONSULTAR_TOKEN +
+ * VALIDAR_CUENTA). Si los rechaza, se borran la cuenta y los datos. */
 static void crear_usuario(void)
 {
     char clave[TAM_CLAVE];
@@ -814,25 +1023,18 @@ static void crear_usuario(void)
 
 static void crear_usuario_con_clave(const char *clave)
 {
-    Usuario nuevo = memoria->usuario_nuevo;
+    Usuario nuevo;
     Usuario lista[MAX_REGISTROS];
     Propietario propietarios[MAX_REGISTROS];
+    Propietario dueno = memoria->propietario;
     char token[TAM_TOKEN] = "";
+    memset(&nuevo, 0, sizeof(nuevo));
     memset(memoria->token, 0, sizeof(memoria->token));
-    terminar_texto(nuevo.nombre, sizeof(nuevo.nombre));
-    nuevo.estado = CUENTA_ACTIVA;
-    memset(nuevo.token, 0, sizeof(nuevo.token));
-    terminar_texto(memoria->propietario.identificador, sizeof(memoria->propietario.identificador));
 
-    if (nuevo.rol != ROL_USUARIO) { responder(0, "Rol no válido para una cuenta nueva"); return; }
-    if (!nombre_usuario_valido(nuevo.nombre)) {
-        responder(0, "Nombre de usuario: 4 a 31 letras, números, punto, guion o guion bajo");
-        return;
-    }
-    if (!contrasena_cumple_requisitos(clave)) {
-        responder(0, "La contraseña necesita 8+ caracteres con mayúscula, minúscula, número y símbolo");
-        return;
-    }
+    if (memoria->usuario_nuevo.rol != ROL_USUARIO) { responder(0, "Rol no válido para una cuenta nueva"); return; }
+    const char *error_clave = error_en_contrasena(clave);
+    if (error_clave) { responder(0, error_clave); return; }
+    terminar_textos_propietario(&dueno);
 
     int total = leer_usuarios(lista);
     int num_propietarios = leer_propietarios(propietarios);
@@ -840,49 +1042,45 @@ static void crear_usuario_con_clave(const char *clave)
         responder(0, "No se pudieron leer los archivos de usuarios o propietarios");
         return;
     }
-    int dueno = buscar_propietario_por_identificador(propietarios, num_propietarios,
-                                                     memoria->propietario.identificador);
-    if (dueno < 0) {
-        responder(0, "No existe ese propietario. Verifica el identificador o pide al administrador que lo registre.");
+    int registrado = buscar_propietario_por_identificador(propietarios, num_propietarios, dueno.identificador);
+    if (registrado >= 0) {
+        if (buscar_cuenta_de_propietario(lista, total, propietarios[registrado].id) >= 0) {
+            responder(0, "Esa boleta ya tiene una cuenta. Si no la creaste tú, acude al administrador.");
+            return;
+        }
+        dueno = propietarios[registrado];   /* Reclama su registro: no se guardan datos nuevos */
+    } else {
+        const char *error = error_en_propietario(&dueno);
+        if (error) { responder(0, error); return; }
+        convertir_mayusculas(dueno.identificador);
+        if (num_propietarios >= MAX_REGISTROS) { responder(0, "Ya no hay espacio para más propietarios"); return; }
+        dueno.id = siguiente_id_propietario(propietarios, num_propietarios);
+    }
+    if (nombre_ocupado_por_otra(lista, total, dueno.identificador, -1)) {
+        responder(0, "Esa boleta coincide con el nombre de otra cuenta. Acude al administrador.");
         return;
     }
-    nuevo.id_propietario = propietarios[dueno].id;
+    if (total >= MAX_REGISTROS) { responder(0, "Ya no hay espacio para más cuentas"); return; }
+
+    snprintf(nuevo.nombre, sizeof(nuevo.nombre), "%s", dueno.identificador);
+    nuevo.rol = ROL_USUARIO;
+    nuevo.id_propietario = dueno.id;
     if (generar_hash_clave(clave, nuevo.clave_hash) != 0) {
         responder(0, "No se pudo generar la protección de la contraseña");
         return;
     }
-
-    int existente = buscar_usuario_sin_mayusculas(lista, total, nuevo.nombre);
-    if (existente >= 0) {
-        /* Caso especial: cuenta antigua sin propietario -> se vincula */
-        if (lista[existente].rol == ROL_USUARIO && lista[existente].id_propietario < 1) {
-            Usuario vinculada = lista[existente];
-            vinculada.id_propietario = nuevo.id_propietario;
-            snprintf(vinculada.clave_hash, sizeof(vinculada.clave_hash), "%s", nuevo.clave_hash);
-            if (sesion.rol != ROL_ADMIN) dejar_pendiente(&vinculada, lista, total, token);
-            if (sesion.rol != ROL_ADMIN && token[0] == '\0') {
-                responder(0, "No se pudo generar el token de activación");
-            } else if (reemplazar_usuario(lista[existente].nombre, &vinculada) != 0) {
-                responder(0, "No se pudo actualizar la cuenta anterior");
-            } else {
-                snprintf(memoria->token, sizeof(memoria->token), "%s", token);
-                responder(1, token[0] ? "Cuenta vinculada. Falta que el administrador la active con tu token."
-                                      : "Cuenta anterior vinculada al propietario correctamente");
-            }
-            return;
-        }
-        responder(0, "Ese nombre de usuario ya existe");
+    dejar_pendiente(&nuevo, lista, total, token);
+    if (token[0] == '\0') { responder(0, "No se pudo generar el token de activación"); return; }
+    if (registrado < 0 && guardar_propietario(&dueno) == -1) { responder(0, "No se pudieron guardar tus datos"); return; }
+    if (guardar_usuario(&nuevo) == -1) {
+        if (registrado < 0) (void)eliminar_propietario(dueno.id);   /* No dejar datos sin cuenta */
+        responder(0, "No se pudo guardar el usuario");
         return;
     }
-    if (total >= MAX_REGISTROS) { responder(0, "Ya no hay espacio para más cuentas"); return; }
-    if (sesion.rol != ROL_ADMIN) {
-        dejar_pendiente(&nuevo, lista, total, token);
-        if (token[0] == '\0') { responder(0, "No se pudo generar el token de activación"); return; }
-    }
-    if (guardar_usuario(&nuevo) == -1) { responder(0, "No se pudo guardar el usuario"); return; }
+
+    snprintf(memoria->usuario_nuevo.nombre, sizeof(memoria->usuario_nuevo.nombre), "%s", nuevo.nombre);
     snprintf(memoria->token, sizeof(memoria->token), "%s", token);
-    responder(1, token[0] ? "Cuenta creada. Falta que el administrador la active con tu token."
-                          : "Cuenta creada y activada correctamente");
+    responder(1, "Solicitud registrada. Falta que el administrador valide tus datos con tu token.");
 }
 
 /* Marca la cuenta como PENDIENTE con un token nuevo y lo copia en token
@@ -947,8 +1145,9 @@ static void consultar_token(void)
     responder(1, "");
 }
 
-/* Admin: activa (aprobar = 1) o rechaza y elimina (aprobar = 0) la cuenta
- * pendiente con ese token. */
+/* Admin: activa (APROBAR_CUENTA) o rechaza la cuenta pendiente con ese token.
+ * RECHAZAR_SOLO_CUENTA borra la cuenta y deja los datos del propietario;
+ * RECHAZAR_CON_DATOS borra también los datos (si no tienen vehículos). */
 static void validar_cuenta(void)
 {
     Usuario lista[MAX_REGISTROS];
@@ -958,15 +1157,24 @@ static void validar_cuenta(void)
     int i = buscar_cuenta_pendiente(lista, total, memoria->token);
     if (i < 0) { responder(0, "No hay ninguna cuenta pendiente con ese token"); return; }
 
-    if (memoria->aprobar) {
+    if (memoria->aprobar != APROBAR_CUENTA && memoria->aprobar != RECHAZAR_SOLO_CUENTA &&
+        memoria->aprobar != RECHAZAR_CON_DATOS) {
+        responder(0, "Decisión no válida");
+        return;
+    }
+    if (memoria->aprobar == APROBAR_CUENTA) {
         Usuario activada = lista[i];
         activada.estado = CUENTA_ACTIVA;
         memset(activada.token, 0, sizeof(activada.token));
         if (reemplazar_usuario(lista[i].nombre, &activada) != 0) { responder(0, "No se pudo activar la cuenta"); return; }
-        snprintf(texto, sizeof(texto), "Cuenta \"%s\" activada. Ya puede iniciar sesión.", lista[i].nombre);
+        snprintf(texto, sizeof(texto), "Datos validados y cuenta \"%s\" activada. Ya puede iniciar sesión.", lista[i].nombre);
     } else {
         if (eliminar_usuario(lista[i].nombre) != 0) { responder(0, "No se pudo eliminar la cuenta"); return; }
-        snprintf(texto, sizeof(texto), "Solicitud rechazada: la cuenta \"%s\" se eliminó.", lista[i].nombre);
+        if (memoria->aprobar == RECHAZAR_CON_DATOS && propietario_sin_vehiculos(lista[i].id_propietario) &&
+            eliminar_propietario(lista[i].id_propietario) == 0)
+            snprintf(texto, sizeof(texto), "Solicitud rechazada: se eliminaron la cuenta \"%s\" y sus datos.", lista[i].nombre);
+        else
+            snprintf(texto, sizeof(texto), "Solicitud rechazada: la cuenta \"%s\" se eliminó; los datos se conservan.", lista[i].nombre);
     }
     responder(1, texto);
 }
@@ -984,10 +1192,11 @@ static void lista_usuarios(void)
         memset(memoria->usuarios[i].clave_hash, 0, sizeof(memoria->usuarios[i].clave_hash));
         memset(memoria->usuarios[i].token, 0, sizeof(memoria->usuarios[i].token));   /* Lo trae la persona */
     }
+    if (!llenar_datos_de_apoyo(0)) { responder(0, "No se pudo leer el archivo de propietarios"); return; }
     responder(1, "");
 }
 
-/* Cualquier usuario cambia SU nombre de cuenta y/o contraseña. */
+/* Cualquier usuario cambia SU contraseña; el administrador también su nombre. */
 static void actualizar_mi_perfil(void)
 {
     char clave[TAM_CLAVE];
@@ -1007,11 +1216,17 @@ static void actualizar_mi_perfil_con_clave(const char *clave)
     int yo = buscar_usuario(lista, total, sesion.usuario);
     if (yo < 0) { responder(0, "No se encontró tu cuenta. Vuelve a iniciar sesión."); return; }
 
-    /* Nombre vacío = conservar el actual */
+    /* Nombre vacío = conservar el actual. Un usuario normal no puede cambiarlo:
+     * su cuenta se llama como su boleta. */
+    if (sesion.rol == ROL_USUARIO && memoria->usuario_nuevo.nombre[0] &&
+        strcasecmp(memoria->usuario_nuevo.nombre, sesion.usuario) != 0) {
+        responder(0, "Tu cuenta usa tu boleta para iniciar sesión; solo puedes cambiar la contraseña");
+        return;
+    }
     snprintf(nuevo_nombre, sizeof(nuevo_nombre), "%s",
              memoria->usuario_nuevo.nombre[0] ? memoria->usuario_nuevo.nombre : sesion.usuario);
-    if (!nombre_usuario_valido(nuevo_nombre)) {
-        responder(0, "Nombre de usuario: 4 a 31 letras, números, punto, guion o guion bajo");
+    if (sesion.rol == ROL_ADMIN && !nombre_usuario_valido(nuevo_nombre)) {
+        responder(0, error_en_nombre_usuario(nuevo_nombre));
         return;
     }
     int repetido = buscar_usuario_sin_mayusculas(lista, total, nuevo_nombre);
@@ -1020,8 +1235,9 @@ static void actualizar_mi_perfil_con_clave(const char *clave)
     Usuario cambiado = lista[yo];
     snprintf(cambiado.nombre, sizeof(cambiado.nombre), "%s", nuevo_nombre);
     if (clave[0] != '\0') {   /* Contraseña vacía = conservar la actual */
-        if (!contrasena_cumple_requisitos(clave) || generar_hash_clave(clave, cambiado.clave_hash) != 0) {
-            responder(0, "La contraseña no cumple los requisitos o no pudo protegerse");
+        if (!contrasena_cumple_requisitos(clave)) { responder(0, error_en_contrasena(clave)); return; }
+        if (generar_hash_clave(clave, cambiado.clave_hash) != 0) {
+            responder(0, "No se pudo proteger la contraseña nueva; inténtalo otra vez");
             return;
         }
     }
@@ -1033,7 +1249,8 @@ static void actualizar_mi_perfil_con_clave(const char *clave)
     responder(1, "Tu cuenta se actualizó correctamente");
 }
 
-/* Admin: cambia nombre, rol, propietario y/o contraseña de cualquier cuenta. */
+/* Admin: cambia rol, propietario (o nombre, si es administrador) y/o
+ * contraseña de cualquier cuenta. */
 static void modificar_usuario(void)
 {
     char clave[TAM_CLAVE];
@@ -1052,17 +1269,9 @@ static void modificar_usuario_con_clave(const char *clave)
 
     int total = leer_usuarios(lista);
     if (total < 0) { responder(0, "No se pudo leer el archivo de usuarios"); return; }
-    int objetivo = buscar_usuario(lista, total, memoria->usuario_objetivo);
+    int objetivo = buscar_usuario_sin_mayusculas(lista, total, memoria->usuario_objetivo);
     if (objetivo < 0) { responder(0, "No existe esa cuenta"); return; }
     Usuario cambiado = lista[objetivo];
-
-    /* Nombre */
-    if (nuevo_nombre[0] != '\0') {
-        if (!nombre_usuario_valido(nuevo_nombre)) { responder(0, "El nuevo nombre de usuario no es válido"); return; }
-        int repetido = buscar_usuario_sin_mayusculas(lista, total, nuevo_nombre);
-        if (repetido >= 0 && repetido != objetivo) { responder(0, "Ese nombre de usuario ya está ocupado"); return; }
-        snprintf(cambiado.nombre, sizeof(cambiado.nombre), "%s", nuevo_nombre);
-    }
 
     /* Rol */
     if (nuevo_rol != ROL_ADMIN && nuevo_rol != ROL_USUARIO) { responder(0, "Selecciona un rol válido"); return; }
@@ -1076,24 +1285,42 @@ static void modificar_usuario_con_clave(const char *clave)
     }
     cambiado.rol = nuevo_rol;
 
-    /* Propietario asociado (solo para usuarios normales) */
+    /* Nombre y propietario:
+     *   - Administrador: nombre libre (vacío = conservar), sin propietario.
+     *   - Usuario: el nombre es la boleta de su propietario, que no puede
+     *     tener otra cuenta. */
     if (nuevo_rol == ROL_ADMIN) {
         cambiado.id_propietario = 0;
+        if (nuevo_nombre[0] != '\0') {
+            if (!nombre_usuario_valido(nuevo_nombre)) { responder(0, error_en_nombre_usuario(nuevo_nombre)); return; }
+            snprintf(cambiado.nombre, sizeof(cambiado.nombre), "%s", nuevo_nombre);
+        }
     } else {
         Propietario propietarios[MAX_REGISTROS];
         int num_propietarios = leer_propietarios(propietarios);
         if (num_propietarios < 0) { responder(0, "No se pudo leer el archivo de propietarios"); return; }
-        if (buscar_propietario_por_id(propietarios, num_propietarios, memoria->usuario_nuevo.id_propietario) < 0) {
-            responder(0, "Ese ID no corresponde a un propietario registrado");
+        int dueno = buscar_propietario_por_id(propietarios, num_propietarios, memoria->usuario_nuevo.id_propietario);
+        if (dueno < 0) { responder(0, "Ese ID no corresponde a un propietario registrado"); return; }
+        int otra = buscar_cuenta_de_propietario(lista, total, propietarios[dueno].id);
+        if (otra >= 0 && otra != objetivo) {
+            char texto[TAM_MENSAJE];
+            snprintf(texto, sizeof(texto), "Ese propietario ya tiene la cuenta \"%s\"", lista[otra].nombre);
+            responder(0, texto);
             return;
         }
-        cambiado.id_propietario = memoria->usuario_nuevo.id_propietario;
+        cambiado.id_propietario = propietarios[dueno].id;
+        snprintf(cambiado.nombre, sizeof(cambiado.nombre), "%s", propietarios[dueno].identificador);
+    }
+    if (nombre_ocupado_por_otra(lista, total, cambiado.nombre, objetivo)) {
+        responder(0, "Ese nombre de usuario ya está ocupado");
+        return;
     }
 
     /* Contraseña (vacía = conservar) */
     if (clave[0] != '\0') {
-        if (!contrasena_cumple_requisitos(clave) || generar_hash_clave(clave, cambiado.clave_hash) != 0) {
-            responder(0, "La contraseña nueva no cumple los requisitos o no pudo protegerse");
+        if (!contrasena_cumple_requisitos(clave)) { responder(0, error_en_contrasena(clave)); return; }
+        if (generar_hash_clave(clave, cambiado.clave_hash) != 0) {
+            responder(0, "No se pudo proteger la contraseña nueva; inténtalo otra vez");
             return;
         }
     }
@@ -1115,7 +1342,7 @@ static void eliminar_usuario_solicitado(void)
     terminar_texto(memoria->usuario_objetivo, sizeof(memoria->usuario_objetivo));
     int total = leer_usuarios(lista);
     if (total < 0) { responder(0, "No se pudo leer el archivo de usuarios"); return; }
-    int objetivo = buscar_usuario(lista, total, memoria->usuario_objetivo);
+    int objetivo = buscar_usuario_sin_mayusculas(lista, total, memoria->usuario_objetivo);
     if (objetivo < 0) { responder(0, "No existe esa cuenta"); return; }
     if (strcmp(lista[objetivo].nombre, sesion.usuario) == 0) {
         responder(0, "No puedes eliminar la cuenta con la que iniciaste sesión");
@@ -1263,11 +1490,75 @@ static int buscar_usuario_sin_mayusculas(const Usuario lista[], int total, const
     return -1;
 }
 
+/* Posición de la cuenta de USUARIO ligada a ese propietario, o -1. */
+static int buscar_cuenta_de_propietario(const Usuario lista[], int total, int id_propietario)
+{
+    for (int i = 0; i < total; i++)
+        if (lista[i].rol == ROL_USUARIO && lista[i].id_propietario == id_propietario) return i;
+    return -1;
+}
+
+/* 1 si otra cuenta (distinta de la posición "excepto") ya usa ese nombre,
+ * sin importar mayúsculas. */
+static int nombre_ocupado_por_otra(const Usuario lista[], int total, const char *nombre, int excepto)
+{
+    for (int i = 0; i < total; i++)
+        if (i != excepto && strcasecmp(lista[i].nombre, nombre) == 0) return 1;
+    return 0;
+}
+
 static int contar_administradores(const Usuario lista[], int total)
 {
     int cuantos = 0;
     for (int i = 0; i < total; i++) if (lista[i].rol == ROL_ADMIN) cuantos++;
     return cuantos;
+}
+
+/* Datos de apoyo para que el cliente muestre nombres en lugar de números:
+ * copia seguidos los propietarios (y los vehículos si con_vehiculos es 1)
+ * que esta sesión puede ver. La lista termina en el primer registro con id 0.
+ * No toca memoria->total. Devuelve 0 si no se pudieron leer los archivos. */
+static int llenar_datos_de_apoyo(int con_vehiculos)
+{
+    Propietario propietarios[MAX_REGISTROS];
+    int num_propietarios = leer_propietarios(propietarios);
+    if (num_propietarios < 0) return 0;
+    memset(memoria->propietarios, 0, sizeof(memoria->propietarios));
+    int n = 0;
+    for (int i = 0; i < num_propietarios; i++)
+        if (sesion.rol == ROL_ADMIN || propietarios[i].id == sesion.id_propietario)
+            memoria->propietarios[n++] = propietarios[i];
+    if (con_vehiculos) {
+        Vehiculo vehiculos[MAX_REGISTROS];
+        int num_vehiculos = leer_vehiculos(vehiculos);
+        if (num_vehiculos < 0) return 0;
+        memset(memoria->vehiculos, 0, sizeof(memoria->vehiculos));
+        n = 0;
+        for (int i = 0; i < num_vehiculos; i++)
+            if (sesion.rol == ROL_ADMIN || vehiculos[i].id_propietario == sesion.id_propietario)
+                memoria->vehiculos[n++] = vehiculos[i];
+    }
+    return 1;
+}
+
+/* 1 si el propietario tiene una cuenta que el admin todavía no valida. */
+static int propietario_pendiente(int id_propietario)
+{
+    Usuario cuentas[MAX_REGISTROS];
+    int total = leer_usuarios(cuentas);
+    int i = total > 0 ? buscar_cuenta_de_propietario(cuentas, total, id_propietario) : -1;
+    return i >= 0 && cuentas[i].estado == CUENTA_PENDIENTE;
+}
+
+/* 1 si ningún vehículo pertenece a ese propietario. */
+static int propietario_sin_vehiculos(int id_propietario)
+{
+    Vehiculo vehiculos[MAX_REGISTROS];
+    int total = leer_vehiculos(vehiculos);
+    if (total < 0) return 0;
+    for (int i = 0; i < total; i++)
+        if (vehiculos[i].id_propietario == id_propietario) return 0;
+    return 1;
 }
 
 /* El siguiente id es el mayor + 1 (no se repite aunque falten registros). */
