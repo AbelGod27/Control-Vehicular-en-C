@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -299,4 +300,32 @@ static int etiquetas_dominio_validas(const char *dominio)
         }
         if (!(isalnum((unsigned char)*p) || *p == '-')) return 0;
     }
+}
+
+/* ===================== Token de activación ===================== */
+
+const char alfabeto_token[] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+int normalizar_token(const char *entrada, char salida[TAM_TOKEN])
+{
+    int n = 0;
+    salida[0] = '\0';
+    for (const char *c = entrada; *c; c++) {
+        if (*c == '-' || *c == ' ') continue;
+        char letra = (*c >= 'a' && *c <= 'z') ? (char)(*c - 'a' + 'A') : *c;
+        if (n >= LONGITUD_TOKEN || strchr(alfabeto_token, letra) == NULL) {
+            salida[0] = '\0';
+            return 0;
+        }
+        salida[n++] = letra;
+    }
+    salida[n] = '\0';
+    if (n != LONGITUD_TOKEN) salida[0] = '\0';
+    return n == LONGITUD_TOKEN;
+}
+
+void formatear_token(const char *token, char salida[TAM_TOKEN_VISIBLE])
+{
+    if (strnlen(token, TAM_TOKEN) != LONGITUD_TOKEN) salida[0] = '\0';
+    else snprintf(salida, TAM_TOKEN_VISIBLE, "%.4s-%.4s", token, token + 4);
 }

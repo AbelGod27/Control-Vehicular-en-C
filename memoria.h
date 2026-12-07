@@ -29,9 +29,11 @@
 
 /* ===================== Nombres y límites ===================== */
 
-#define NOMBRE_CONTROL       "/cv_control_v2"
-#define SEM_CONTROL_LOCK     "/cv_control_lock_v2"
-#define SEM_NUEVO_CLIENTE    "/cv_nuevo_cliente_v2"
+/* El "_v3" cambia cada vez que cambia la estructura Memoria, para que un
+ * cliente de otra versión no se conecte a este servidor por error. */
+#define NOMBRE_CONTROL       "/cv_control_v3"
+#define SEM_CONTROL_LOCK     "/cv_control_lock_v3"
+#define SEM_NUEVO_CLIENTE    "/cv_nuevo_cliente_v3"
 #define MAX_CLIENTES         16
 #define TAM_NOMBRE_IPC       64
 
@@ -56,6 +58,8 @@
 #define ELIMINAR_USUARIO        17
 #define DESCONECTAR_CLIENTE     18
 #define ACTUALIZAR_DATOS_PERFIL 19
+#define CONSULTAR_TOKEN         20   /* Admin: ver qué cuenta pendiente tiene ese token */
+#define VALIDAR_CUENTA          21   /* Admin: activar o rechazar esa cuenta */
 
 /* ===================== Roles y estados ===================== */
 
@@ -95,6 +99,10 @@ typedef struct {
     int id_propietario_sesion;            /* Respuesta de INICIAR_SESION */
     Usuario usuario_nuevo;                /* Datos de cuenta a crear/modificar */
     char usuario_objetivo[TAM_USUARIO];   /* Cuenta a modificar/eliminar */
+    char token[TAM_TOKEN];                /* CONSULTAR_TOKEN / VALIDAR_CUENTA; y respuesta
+                                             de CREAR_USUARIO e INICIAR_SESION si la cuenta
+                                             queda pendiente */
+    int aprobar;                          /* VALIDAR_CUENTA: 1 = activar, 0 = rechazar */
     Usuario usuarios[MAX_REGISTROS];      /* Respuesta de LISTA_USUARIOS */
     Movimiento movimiento;
     Movimiento movimientos[MAX_REGISTROS];/* Respuesta de LISTA_MOVIMIENTOS */

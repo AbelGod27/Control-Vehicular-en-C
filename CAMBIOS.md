@@ -129,9 +129,8 @@ El protocolo (números de operación y estructura `Memoria`) **no cambió**: los
 
 ### Recomendaciones que NO apliqué (cambian el diseño; tú decides)
 
-- **Cualquiera que conozca la boleta de un propietario puede crear una cuenta ligada a él** sin
-  iniciar sesión, y luego ver sus datos y vehículos. Sugerencia: que solo el admin cree cuentas,
-  o permitir una sola cuenta por propietario.
+- ~~Cualquiera que conozca la boleta de un propietario puede crear una cuenta ligada a él.~~
+  → *Resuelto después* con la activación por token (ver sección 5).
 - **El historial de entradas/salidas se llena en 200 movimientos en total** (`MAX_REGISTROS`).
   En un estacionamiento real eso son pocos días. Sugerencia: un límite propio más grande
   (`MAX_MOVIMIENTOS`) o guardar solo los más recientes.
@@ -176,3 +175,31 @@ make prueba     # compila la prueba automática
 
 Para la prueba, en una carpeta vacía: terminal 1 `ruta/servidor`, terminal 2
 `ruta/pruebas/prueba_servidor`. Debe terminar con `FALLOS: 0`.
+
+---
+
+## 5. Activación de cuentas con token (agregado después)
+
+Antes, cualquiera que supiera la boleta de otra persona podía crear una cuenta a su nombre
+y ver sus datos y vehículos. Ahora:
+
+1. La persona crea su cuenta sin sesión → queda **pendiente** y el cliente le muestra un
+   **token** de 8 caracteres (ejemplo `K7QM-4XPA`, sin 0/O ni 1/I/L para no confundirlos).
+2. Lleva el token y su credencial al administrador.
+3. El admin entra a *Gestión de cuentas → Validar cuenta con token*, escribe el token (con o sin
+   guion, mayúsculas o minúsculas) y ve la cuenta y el propietario. Si la credencial coincide,
+   la **activa**; si no, la **rechaza** y se elimina.
+4. Mientras está pendiente, la cuenta no puede iniciar sesión. Si la persona pierde el token,
+   al intentar entrar con su contraseña correcta se le muestra otra vez.
+
+Detalles:
+
+- Las cuentas que crea el admin quedan activas de una vez.
+- *Ver cuentas* tiene una columna ESTADO (Activa / Pendiente). Los tokens nunca se envían en
+  la lista: solo los conoce la persona.
+- `Usuario` tiene dos campos nuevos (`estado`, `token`). Un `usuarios.dat` anterior se
+  convierte solo al iniciar el servidor y todas sus cuentas quedan **activas**.
+- Operaciones nuevas (solo admin): `CONSULTAR_TOKEN` (20) y `VALIDAR_CUENTA` (21).
+- Como cambió la estructura `Memoria`, los nombres de IPC pasaron de `_v2` a `_v3`: un cliente
+  de la versión anterior no se puede conectar a este servidor por error.
+- La prueba automática tiene 15 casos nuevos para este flujo (41 en total).

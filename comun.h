@@ -33,11 +33,19 @@
 #define TAM_CLAVE     64         /* Contraseña en texto (solo viaja, nunca se guarda) */
 #define TAM_HASH      128        /* Contraseña protegida con crypt() */
 #define TAM_MENSAJE   200        /* Mensaje de respuesta del servidor */
+#define LONGITUD_TOKEN 8         /* Caracteres del token para activar una cuenta */
+#define TAM_TOKEN     (LONGITUD_TOKEN + 1)
+#define TAM_TOKEN_VISIBLE (LONGITUD_TOKEN + 2)   /* Con guion en medio: "K7QM-4XPA" */
 
 #define ANIO_MINIMO   1900
 #define ANIO_MAXIMO   2100
 
 /* ===================== 2. Estructuras ===================== */
+
+/* Estado de una cuenta. Las cuentas que alguien crea sin sesión quedan
+ * PENDIENTES hasta que el administrador las activa con su token. */
+#define CUENTA_ACTIVA    0
+#define CUENTA_PENDIENTE 1
 
 /* Cuenta para iniciar sesión. */
 typedef struct {
@@ -45,6 +53,8 @@ typedef struct {
     char clave_hash[TAM_HASH];   /* Nunca la contraseña en texto */
     int rol;                     /* ROL_USUARIO o ROL_ADMIN (memoria.h) */
     int id_propietario;          /* 0 si es administrador */
+    int estado;                  /* CUENTA_ACTIVA o CUENTA_PENDIENTE */
+    char token[TAM_TOKEN];       /* Solo en cuentas pendientes; vacío si está activa */
 } Usuario;
 
 /* Persona dueña de uno o más vehículos. */
@@ -108,6 +118,15 @@ const char *error_en_vehiculo(const Vehiculo *v);
 void terminar_textos_propietario(Propietario *p);
 void terminar_textos_vehiculo(Vehiculo *v);
 void terminar_texto(char *texto, size_t capacidad);
+
+/* --- Token de activación de cuentas --- */
+/* Letras y números permitidos (sin 0/O ni 1/I/L para no confundirlos). */
+extern const char alfabeto_token[];
+/* Acepta lo que escribe una persona ("k7qm-4xpa", "K7QM 4XPA"...) y deja
+ * en salida los 8 caracteres en mayúsculas. Devuelve 1 si es válido. */
+int normalizar_token(const char *entrada, char salida[TAM_TOKEN]);
+/* "K7QM4XPA" -> "K7QM-4XPA" (más fácil de leer y dictar). */
+void formatear_token(const char *token, char salida[TAM_TOKEN_VISIBLE]);
 
 /* Convierte un texto a mayúsculas (solo letras ASCII). */
 void convertir_mayusculas(char *texto);

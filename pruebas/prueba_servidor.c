@@ -49,9 +49,33 @@ int main(void){
   /* crear usuario anonimo */
   ESPERA(pedir(CERRAR_SESION)==1,"cerrar sesion admin");
   memset(&memoria->usuario_nuevo,0,sizeof(Usuario)); strcpy(memoria->usuario_nuevo.nombre,"jose.m"); memoria->usuario_nuevo.rol=ROL_USUARIO; strcpy(memoria->contrasena_nueva,"Auto2026!"); strcpy(memoria->propietario.identificador,"2023630001");
-  ESPERA(pedir(CREAR_USUARIO)==1,"crear cuenta sin sesion");
+  ESPERA(pedir(CREAR_USUARIO)==1 && strlen(memoria->token)==LONGITUD_TOKEN,"crear cuenta sin sesion queda pendiente con token");
+  char token[TAM_TOKEN]; strcpy(token,memoria->token);
   strcpy(memoria->usuario_nuevo.nombre,"JOSE.M"); strcpy(memoria->contrasena_nueva,"Auto2026!"); ESPERA(pedir(CREAR_USUARIO)==0,"nombre repetido ignorando mayusculas");
-  strcpy(memoria->usuario,"jose.m"); strcpy(memoria->contrasena,"Auto2026!"); ESPERA(pedir(INICIAR_SESION)==1 && memoria->rol==ROL_USUARIO,"login usuario");
+  strcpy(memoria->usuario,"jose.m"); strcpy(memoria->contrasena,"Malo2026!"); ESPERA(pedir(INICIAR_SESION)==0 && memoria->token[0]==0,"pendiente con clave mala no revela token");
+  strcpy(memoria->usuario,"jose.m"); strcpy(memoria->contrasena,"Auto2026!"); ESPERA(pedir(INICIAR_SESION)==0 && strcmp(memoria->token,token)==0,"pendiente no entra pero ve su token");
+  strcpy(memoria->token,token); ESPERA(pedir(CONSULTAR_TOKEN)==0,"sin sesion no consulta tokens");
+  /* una segunda cuenta pendiente que el admin rechazara */
+  memset(&memoria->usuario_nuevo,0,sizeof(Usuario)); strcpy(memoria->usuario_nuevo.nombre,"impostor"); memoria->usuario_nuevo.rol=ROL_USUARIO; strcpy(memoria->contrasena_nueva,"Auto2026!"); strcpy(memoria->propietario.identificador,"2023630001");
+  ESPERA(pedir(CREAR_USUARIO)==1 && strlen(memoria->token)==LONGITUD_TOKEN && strcmp(memoria->token,token)!=0,"segunda cuenta pendiente con otro token");
+  char token2[TAM_TOKEN]; strcpy(token2,memoria->token);
+  /* admin valida */
+  strcpy(memoria->usuario,"admin"); strcpy(memoria->contrasena,"Admin-Emilio123!"); ESPERA(pedir(INICIAR_SESION)==1,"login admin");
+  strcpy(memoria->token,"ABCDEFGH"); ESPERA(pedir(CONSULTAR_TOKEN)==0,"token inexistente");
+  ESPERA(pedir(LISTA_USUARIOS)==1 && memoria->total==3 && memoria->usuarios[1].estado==CUENTA_PENDIENTE && memoria->usuarios[1].token[0]==0,"lista muestra pendiente sin token");
+  char escrito[TAM_TOKEN]; strcpy(escrito,token); for(char*c=escrito;*c;c++) if(*c>='A'&&*c<='Z') *c=(char)(*c-'A'+'a');
+  strcpy(memoria->token,escrito); ESPERA(pedir(CONSULTAR_TOKEN)==1 && strcmp(memoria->usuario_nuevo.nombre,"jose.m")==0 && strcmp(memoria->propietario.identificador,"2023630001")==0 && memoria->usuario_nuevo.clave_hash[0]==0,"consultar token (en minusculas) muestra cuenta y propietario");
+  strcpy(memoria->token,token); memoria->aprobar=1; ESPERA(pedir(VALIDAR_CUENTA)==1,"activar cuenta");
+  strcpy(memoria->token,token); memoria->aprobar=1; ESPERA(pedir(VALIDAR_CUENTA)==0,"token ya usado no sirve");
+  strcpy(memoria->token,token2); memoria->aprobar=0; ESPERA(pedir(VALIDAR_CUENTA)==1,"rechazar cuenta la elimina");
+  ESPERA(pedir(LISTA_USUARIOS)==1 && memoria->total==2,"quedan 2 cuentas");
+  memset(&memoria->usuario_nuevo,0,sizeof(Usuario)); strcpy(memoria->usuario_nuevo.nombre,"ana.admin.creo"); memoria->usuario_nuevo.rol=ROL_USUARIO; strcpy(memoria->contrasena_nueva,"Auto2026!"); strcpy(memoria->propietario.identificador,"2023630001");
+  ESPERA(pedir(CREAR_USUARIO)==1 && memoria->token[0]==0,"cuenta creada por admin queda activa");
+  pedir(CERRAR_SESION);
+  strcpy(memoria->usuario,"impostor"); strcpy(memoria->contrasena,"Auto2026!"); ESPERA(pedir(INICIAR_SESION)==0,"cuenta rechazada no entra");
+  strcpy(memoria->usuario,"ana.admin.creo"); strcpy(memoria->contrasena,"Auto2026!"); ESPERA(pedir(INICIAR_SESION)==1,"cuenta creada por admin entra");
+  pedir(CERRAR_SESION);
+  strcpy(memoria->usuario,"jose.m"); strcpy(memoria->contrasena,"Auto2026!"); ESPERA(pedir(INICIAR_SESION)==1 && memoria->rol==ROL_USUARIO,"login usuario ya activado");
   ESPERA(pedir(LISTA_VEHICULOS)==1 && memoria->total==1,"usuario ve solo su vehiculo");
   ESPERA(pedir(LISTA_USUARIOS)==0,"usuario no puede listar cuentas");
   Propietario yo=memoria->propietario; memset(&yo,0,sizeof yo); strcpy(yo.nombre,"Josué"); strcpy(yo.apellidos,"Muñoz"); strcpy(yo.correo,"malo@"); memoria->propietario=yo;

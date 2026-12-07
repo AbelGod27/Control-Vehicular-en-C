@@ -88,6 +88,7 @@ static int  iniciar_sesion(void);
 static void cerrar_sesion(void);
 static void crear_cuenta(void);
 static int  pedir_contrasena_nueva(int fila, char clave[TAM_CLAVE], int permitir_vacia);
+static void mostrar_token(const char *cuenta, const char *token, int recien_creada);
 
 /* 6. Propietarios */
 static void registrar_propietario(void);
@@ -113,6 +114,7 @@ static void modificar_mi_cuenta(void);
 static int  obtener_mi_propietario(Propietario *p);
 
 /* 10. Gestión de cuentas */
+static void validar_cuenta_con_token(void);
 static void ver_cuentas(void);
 static void modificar_cuenta(void);
 static void eliminar_cuenta(void);
@@ -302,12 +304,14 @@ static void menu_mi_perfil(void)
 
 static void menu_gestion_cuentas(void)
 {
-    const char *opciones[] = { "Crear cuenta", "Ver cuentas", "Modificar cuenta", "Eliminar cuenta", "Regresar" };
+    const char *opciones[] = { "Validar cuenta con token", "Crear cuenta", "Ver cuentas",
+                               "Modificar cuenta", "Eliminar cuenta", "Regresar" };
     int opcion;
-    while ((opcion = menu("Gestión de cuentas", opciones, 5)) != 4) {
-        if (opcion == 0) crear_cuenta();
-        else if (opcion == 1) ver_cuentas();
-        else if (opcion == 2) modificar_cuenta();
+    while ((opcion = menu("Gestión de cuentas", opciones, 6)) != 5) {
+        if (opcion == 0) validar_cuenta_con_token();
+        else if (opcion == 1) crear_cuenta();
+        else if (opcion == 2) ver_cuentas();
+        else if (opcion == 3) modificar_cuenta();
         else eliminar_cuenta();
     }
 }
@@ -325,12 +329,14 @@ static int iniciar_sesion(void)
     snprintf(memoria->usuario, sizeof(memoria->usuario), "%s", usuario);
     snprintf(memoria->contrasena, sizeof(memoria->contrasena), "%s", contrasena);
     memset(contrasena, 0, sizeof(contrasena));
+    memset(memoria->token, 0, sizeof(memoria->token));
     int correcto = solicitar(INICIAR_SESION, mensaje);
     memset(memoria->contrasena, 0, sizeof(memoria->contrasena));
 
     rol_actual = correcto ? memoria->rol : ROL_SIN_SESION;
     if (correcto) snprintf(usuario_actual, sizeof(usuario_actual), "%s", usuario);
-    if (!correcto) mostrar_resultado(0, mensaje);   /* Si entró, va directo al panel */
+    else if (conexion_activa && memoria->token[0]) mostrar_token(usuario, memoria->token, 0);   /* Cuenta pendiente */
+    else mostrar_resultado(0, mensaje);   /* Si entró, va directo al panel */
     return correcto;
 }
 
@@ -342,7 +348,9 @@ static void cerrar_sesion(void)
 }
 
 /* Crea una cuenta de USUARIO ligada a un propietario ya registrado.
- * La usan las personas sin sesión y también el administrador. */
+ * La usan las personas sin sesión (la cuenta queda pendiente hasta que el
+ * administrador la active con el token) y también el administrador
+ * (la cuenta queda activa de una vez). */
 static void crear_cuenta(void)
 {
     char identificador[TAM_IDENT] = {0}, mensaje[TAM_MENSAJE];
@@ -385,10 +393,10 @@ static void crear_cuenta(void)
         memset(&memoria->propietario, 0, sizeof(memoria->propietario));
         snprintf(memoria->propietario.identificador, sizeof(memoria->propietario.identificador), "%s", identificador);
 
+        memset(memoria->token, 0, sizeof(memoria->token));
         if (solicitar(CREAR_USUARIO, mensaje)) {
-            if (rol_actual == ROL_SIN_SESION)
-                snprintf(mensaje, sizeof(mensaje), "Cuenta creada. Ya puedes iniciar sesión como \"%s\".", nombre);
-            mostrar_resultado(1, mensaje);
+            if (memoria->token[0]) mostrar_token(nombre, memoria->token, 1);
+            else mostrar_resultado(1, mensaje);
             return;
         }
         /* Error (por ejemplo, nombre ocupado): ENTER vuelve al paso 2, ESC sale */
@@ -427,6 +435,25 @@ static int pedir_contrasena_nueva(int fila, char clave[TAM_CLAVE], int permitir_
     memset(clave, 0, TAM_CLAVE);
     memset(confirmar_clave, 0, sizeof(confirmar_clave));
     return 0;
+}
+
+/* Pantalla con el token de una cuenta pendiente y qué hacer con él. */
+static void mostrar_token(const char *cuenta, const char *token, int recien_creada)
+{
+    char visible[TAM_TOKEN_VISIBLE];
+    formatear_token(token, visible);
+    titulo(recien_creada ? "Cuenta creada: falta activarla" : "Cuenta pendiente de activación");
+    mvprintw(5, 3, "Cuenta: %s", cuenta);
+    mvprintw(7, 3, "Tu token de activación es:");
+    attron(COLOR_PAIR(COLOR_TITULO) | A_BOLD);
+    mvprintw(9, 8, "%s", visible);
+    attroff(COLOR_PAIR(COLOR_TITULO) | A_BOLD);
+    mvprintw(11, 3, "Para activar tu cuenta:");
+    mvprintw(12, 5, "1. Anota este token.");
+    mvprintw(13, 5, "2. Llévalo al administrador con tu credencial (boleta, gafete o INE).");
+    mvprintw(14, 5, "3. Cuando la active, podrás iniciar sesión.");
+    mvprintw(16, 3, "Si lo pierdes, intenta iniciar sesión y se mostrará de nuevo.");
+    mostrar_resultado(1, "");
 }
 
 /* ===================== 6. Propietarios ===================== */
@@ -873,6 +900,57 @@ static int obtener_mi_propietario(Propietario *p)
 
 /* ===================== 10. Gestión de cuentas (administrador) ===================== */
 
+/* La persona entrega su token; el admin ve a quién pertenece la cuenta,
+ * lo compara con la credencial y decide si la activa o la rechaza. */
+static void validar_cuenta_con_token(void)
+{
+    char escrito[TAM_TOKEN_VISIBLE + 8] = {0}, token[TAM_TOKEN], mensaje[TAM_MENSAJE];
+    while (1) {
+        titulo("Validar cuenta con token");
+        mvprintw(5, 3, "Escribe el token que te entrega la persona (por ejemplo K7QM-4XPA).");
+        if (!leer_texto(7, "Token", escrito, (int)sizeof(escrito) - 1)) return;
+        if (!normalizar_token(escrito, token)) {
+            if (mostrar_resultado(0, "El token tiene 8 letras o números (el guion es opcional).")) return;
+            continue;
+        }
+        snprintf(memoria->token, sizeof(memoria->token), "%s", token);
+        if (solicitar(CONSULTAR_TOKEN, mensaje)) break;
+        if (mostrar_resultado(0, mensaje) || !conexion_activa) return;
+    }
+
+    Usuario cuenta = memoria->usuario_nuevo;
+    Propietario p = memoria->propietario;
+    char visible[TAM_TOKEN_VISIBLE];
+    formatear_token(token, visible);
+
+    titulo("Validar cuenta con token");
+    mvprintw(5, 3, "Token:          %s", visible);
+    mvprintw(6, 3, "Cuenta:         %s", cuenta.nombre);
+    if (p.id > 0) {
+        mvprintw(8, 3,  "Propietario:    %s %s", p.nombre, p.apellidos);
+        mvprintw(9, 3,  "Tipo:           %s", nombre_tipo_propietario(p.tipo));
+        mvprintw(10, 3, "Identificador:  %s", p.identificador);
+    } else {
+        mvprintw(8, 3, "No se encontró el propietario de esta cuenta.");
+    }
+    attron(A_BOLD);
+    mvprintw(12, 3, "Revisa que la credencial de la persona coincida con estos datos.");
+    attroff(A_BOLD);
+
+    const char *opciones[] = { "Activar la cuenta", "Rechazar y eliminar la cuenta" };
+    int decision = elegir_opcion(14, "¿Qué deseas hacer?", opciones, 2, 0);
+    if (decision < 0) return;
+    if (decision == 1) {
+        char pregunta[TAM_USUARIO + 64];
+        snprintf(pregunta, sizeof(pregunta), "¿Rechazar y eliminar la cuenta \"%s\"?", cuenta.nombre);
+        if (!confirmar(pregunta)) return;
+    }
+    snprintf(memoria->token, sizeof(memoria->token), "%s", token);
+    memoria->aprobar = decision == 0;
+    int correcto = solicitar(VALIDAR_CUENTA, mensaje);
+    mostrar_resultado(correcto, mensaje);
+}
+
 static void ver_cuentas(void)
 {
     char mensaje[TAM_MENSAJE];
@@ -882,7 +960,8 @@ static void ver_cuentas(void)
     char encabezado[ANCHO_FILA] = "";
     agregar_celda(encabezado, sizeof(encabezado), "USUARIO", 24);
     agregar_celda(encabezado, sizeof(encabezado), "ROL", 14);
-    agregar_celda(encabezado, sizeof(encabezado), "ID PROPIETARIO", 14);
+    agregar_celda(encabezado, sizeof(encabezado), "ID PROPIETARIO", 16);
+    agregar_celda(encabezado, sizeof(encabezado), "ESTADO", 10);
 
     int total = total_recibido();
     for (int i = 0; i < total; i++) {
@@ -892,7 +971,8 @@ static void ver_cuentas(void)
         filas[i][0] = '\0';
         agregar_celda(filas[i], ANCHO_FILA, u->nombre, 24);
         agregar_celda(filas[i], ANCHO_FILA, u->rol == ROL_ADMIN ? "Administrador" : "Usuario", 14);
-        agregar_celda(filas[i], ANCHO_FILA, id, 14);
+        agregar_celda(filas[i], ANCHO_FILA, id, 16);
+        agregar_celda(filas[i], ANCHO_FILA, u->estado == CUENTA_PENDIENTE ? "Pendiente" : "Activa", 10);
     }
     mostrar_lista("Cuentas registradas", encabezado, filas, total, 0, "No hay cuentas.");
 }

@@ -65,6 +65,17 @@ Si ya tenías un `usuarios.dat` creado con la versión anterior, la contraseña
 de admin sigue siendo la de antes (`AdminCV2026!`). Para usar la nueva, borra
 `usuarios.dat` antes de iniciar el servidor.
 
+## Crear cuenta y activarla
+
+1. En "Bienvenido", elige *Crear cuenta*. El propietario ya debe estar registrado por el admin.
+2. Al terminar, la cuenta queda **pendiente** y se muestra un **token** (ejemplo `K7QM-4XPA`).
+3. Lleva el token y tu credencial (boleta, gafete o INE) al administrador.
+4. El admin entra a *Gestión de cuentas → Validar cuenta con token*, revisa que los datos
+   coincidan y activa la cuenta. Desde ese momento ya puedes iniciar sesión.
+
+Si pierdes el token, intenta iniciar sesión: se te mostrará otra vez.
+Las cuentas que crea el administrador quedan activas de una vez.
+
 ## Teclas del cliente
 
 - Flechas o números: elegir una opción

@@ -26,6 +26,15 @@ typedef struct {
     int id_propietario;
 } UsuarioAnterior;
 
+/* Formato de la versión 2 (contraseña con crypt, pero sin estado ni token).
+ * Se conserva para convertir esos archivos: sus cuentas quedan ACTIVAS. */
+typedef struct {
+    char nombre[TAM_USUARIO];
+    char clave_hash[TAM_HASH];
+    int rol;
+    int id_propietario;
+} UsuarioV2;
+
 /* ===================== Prototipos internos ===================== */
 
 static int leer_registros(const char *archivo, void *lista, size_t tam_registro);
@@ -35,6 +44,7 @@ static int escribir_archivo_completo(const char *archivo, const void *datos,
 static long tamano_archivo(FILE *f);
 static int usuario_tiene_formato_valido(const Usuario *u);
 static int convertir_usuarios_anteriores(FILE *f, Usuario lista[]);
+static int convertir_usuarios_v2(FILE *f, Usuario lista[]);
 
 /* ===================== 1. Funciones genéricas ===================== */
 
@@ -154,8 +164,10 @@ int actualizar_vehiculo(const Vehiculo *v)
 
 /* ===================== 4. Usuarios ===================== */
 
-/* Lee usuarios.dat. Si está en el formato antiguo, lo convierte y lo
- * reescribe en el formato nuevo. */
+/* Lee usuarios.dat. Si está en un formato anterior (v1 o v2), lo convierte
+ * y lo reescribe en el formato nuevo. Como el tamaño del archivo puede
+ * coincidir con más de un formato, cada intento revisa que los datos
+ * tengan sentido antes de aceptarlos. */
 int leer_usuarios(Usuario lista[])
 {
     FILE *f = fopen(ARCHIVO_USUARIOS, "rb");
@@ -183,7 +195,18 @@ int leer_usuarios(Usuario lista[])
         rewind(f);
     }
 
-    /* Intento 2: formato antiguo */
+    /* Intento 2: formato v2 (sin estado ni token) */
+    if (bytes % (long)sizeof(UsuarioV2) == 0 && bytes <= (long)(MAX_REGISTROS * sizeof(UsuarioV2))) {
+        int total = convertir_usuarios_v2(f, lista);
+        if (total >= 0) {
+            fclose(f);
+            if (escribir_archivo_completo(ARCHIVO_USUARIOS, lista, sizeof(Usuario), (size_t)total) != 0) return -1;
+            return total;
+        }
+        rewind(f);
+    }
+
+    /* Intento 3: formato antiguo (v1) */
     if (bytes % (long)sizeof(UsuarioAnterior) == 0 &&
         bytes <= (long)(MAX_REGISTROS * sizeof(UsuarioAnterior)))
         return convertir_usuarios_anteriores(f, lista);   /* Cierra f */
@@ -232,7 +255,30 @@ static int usuario_tiene_formato_valido(const Usuario *u)
            memchr(u->clave_hash, '\0', sizeof(u->clave_hash)) != NULL &&
            (strncmp(u->clave_hash, "$6$", 3) == 0 || strncmp(u->clave_hash, "LEGACY:", 7) == 0) &&
            (u->rol == ROL_USUARIO || u->rol == ROL_ADMIN) &&
-           u->id_propietario >= 0 && u->id_propietario <= MAX_REGISTROS;
+           u->id_propietario >= 0 && u->id_propietario <= MAX_REGISTROS &&
+           memchr(u->token, '\0', sizeof(u->token)) != NULL &&
+           (u->estado == CUENTA_ACTIVA ||
+            (u->estado == CUENTA_PENDIENTE && strlen(u->token) == LONGITUD_TOKEN));
+}
+
+/* Lee usuarios en formato v2 y los pasa al formato actual como cuentas
+ * ACTIVAS. Devuelve cuántos leyó, o -1 si los datos no tienen sentido
+ * (en ese caso f queda abierto para probar otro formato). */
+static int convertir_usuarios_v2(FILE *f, Usuario lista[])
+{
+    UsuarioV2 v2[MAX_REGISTROS];
+    size_t total = fread(v2, sizeof(UsuarioV2), MAX_REGISTROS, f);
+    if (ferror(f)) return -1;
+    for (size_t i = 0; i < total; i++) {
+        memset(&lista[i], 0, sizeof(Usuario));
+        memcpy(lista[i].nombre, v2[i].nombre, sizeof(lista[i].nombre));
+        memcpy(lista[i].clave_hash, v2[i].clave_hash, sizeof(lista[i].clave_hash));
+        lista[i].rol = v2[i].rol;
+        lista[i].id_propietario = v2[i].id_propietario;
+        lista[i].estado = CUENTA_ACTIVA;
+        if (!usuario_tiene_formato_valido(&lista[i])) return -1;
+    }
+    return (int)total;
 }
 
 /* Convierte usuarios del formato antiguo. La contraseña antigua queda como

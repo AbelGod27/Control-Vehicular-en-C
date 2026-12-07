@@ -26,7 +26,7 @@
  *   7. Propietarios
  *   8. Vehículos
  *   9. Entradas y salidas
- *  10. Cuentas de usuario
+ *  10. Cuentas de usuario (incluye la activación con token)
  *  11. Contraseñas (crypt)
  *  12. Utilidades (responder, bitácora, búsquedas)
  */
@@ -124,8 +124,14 @@ static void modificar_usuario(void);
 static void modificar_usuario_con_clave(const char *clave);
 static void eliminar_usuario_solicitado(void);
 static int  tomar_contrasena_nueva(char clave[TAM_CLAVE]);
+static void consultar_token(void);
+static void validar_cuenta(void);
+static int  buscar_cuenta_pendiente(const Usuario lista[], int total, char token[TAM_TOKEN]);
+static int  generar_token(const Usuario lista[], int total, char token[TAM_TOKEN]);
+static void dejar_pendiente(Usuario *u, const Usuario lista[], int total, char token[TAM_TOKEN]);
 
-/* 11. Contraseñas */
+/* 11. Contraseñas y números aleatorios */
+static int  llenar_aleatorio(unsigned char *destino, size_t cantidad);
 static int  generar_hash_clave(const char *clave, char salida[TAM_HASH]);
 static int  verificar_hash_clave(const char *clave, const char *almacenado);
 static unsigned long long hash_clave_legacy(const char *texto);
@@ -329,6 +335,8 @@ static void ejecutar_operacion(pid_t pid_cliente)
         case ACTUALIZAR_MI_PERFIL:    actualizar_mi_perfil(); break;
         case MODIFICAR_USUARIO:       modificar_usuario(); break;
         case ELIMINAR_USUARIO:        eliminar_usuario_solicitado(); break;
+        case CONSULTAR_TOKEN:         consultar_token(); break;
+        case VALIDAR_CUENTA:          validar_cuenta(); break;
         default:                      responder(0, "Operación desconocida"); break;
         }
     }
@@ -344,9 +352,9 @@ static void ejecutar_operacion(pid_t pid_cliente)
 }
 
 /* Devuelve NULL si la operación está permitida, o el motivo para negarla.
- *   - Sin sesión: solo iniciar sesión, crear cuenta y validar propietario.
+ *   - Sin sesión: solo iniciar sesión, crear cuenta (queda pendiente) y validar propietario.
  *   - Usuario normal: ver lo suyo y modificar su perfil.
- *   - Administrador: todo. */
+ *   - Administrador: todo (incluye activar cuentas con su token). */
 static const char *motivo_para_negar(int operacion)
 {
     if (operacion == INICIAR_SESION || operacion == CERRAR_SESION) return NULL;
@@ -382,7 +390,8 @@ static int sesion_sigue_valida(void)
     int total = leer_usuarios(cuentas);
     if (total < 0) return 0;
     int i = buscar_usuario(cuentas, total, sesion.usuario);
-    return i >= 0 && cuentas[i].rol == sesion.rol && cuentas[i].id_propietario == sesion.id_propietario;
+    return i >= 0 && cuentas[i].rol == sesion.rol && cuentas[i].id_propietario == sesion.id_propietario &&
+           cuentas[i].estado == CUENTA_ACTIVA;
 }
 
 /* Las operaciones que solo leen pueden ejecutarse al mismo tiempo. */
@@ -395,6 +404,7 @@ static int operacion_solo_lectura(int operacion)
     case LISTA_USUARIOS:
     case LISTA_MOVIMIENTOS:
     case VALIDAR_PROPIETARIO:
+    case CONSULTAR_TOKEN:
         return 1;
     default:
         return 0;
@@ -411,6 +421,7 @@ static void iniciar_sesion(void)
     limpiar_sesion();
     memoria->rol = ROL_SIN_SESION;
     memoria->id_propietario_sesion = 0;
+    memset(memoria->token, 0, sizeof(memoria->token));
 
     int total = leer_usuarios(lista);
     int i = total >= 0 ? buscar_usuario(lista, total, memoria->usuario) : -1;
@@ -425,6 +436,15 @@ static void iniciar_sesion(void)
                 reemplazar_usuario(lista[i].nombre, &lista[i]) != 0)) {
         /* Contraseña del formato antiguo: se intenta proteger con crypt() */
         responder(0, "No se pudo actualizar la protección de la contraseña");
+    } else if (lista[i].estado == CUENTA_PENDIENTE) {
+        /* Contraseña correcta: solo el dueño de la cuenta llega aquí,
+         * así que se le puede volver a mostrar su token. */
+        char visible[TAM_TOKEN_VISIBLE];
+        snprintf(memoria->token, sizeof(memoria->token), "%s", lista[i].token);
+        formatear_token(lista[i].token, visible);
+        char texto[TAM_MENSAJE];
+        snprintf(texto, sizeof(texto), "Tu cuenta aún no está activada. Entrega el token %s al administrador.", visible);
+        responder(0, texto);
     } else if (lista[i].rol == ROL_USUARIO && lista[i].id_propietario < 1) {
         responder(0, "Esta cuenta no tiene un propietario asociado. Contacta al administrador.");
     } else {
@@ -778,7 +798,12 @@ static int tomar_contrasena_nueva(char clave[TAM_CLAVE])
     return valida;
 }
 
-/* Crear cuenta (sin sesión o por el admin). Siempre crea ROL_USUARIO. */
+/* Crear cuenta (sin sesión o por el admin). Siempre crea ROL_USUARIO.
+ *   - Si la crea el admin: queda ACTIVA de una vez.
+ *   - Si la crea alguien sin sesión: queda PENDIENTE con un token. La persona
+ *     lleva el token y su credencial al admin, que comprueba que de verdad es
+ *     el propietario y la activa (CONSULTAR_TOKEN + VALIDAR_CUENTA). Así nadie
+ *     puede usar la boleta de otra persona para ver sus datos. */
 static void crear_usuario(void)
 {
     char clave[TAM_CLAVE];
@@ -792,7 +817,11 @@ static void crear_usuario_con_clave(const char *clave)
     Usuario nuevo = memoria->usuario_nuevo;
     Usuario lista[MAX_REGISTROS];
     Propietario propietarios[MAX_REGISTROS];
+    char token[TAM_TOKEN] = "";
+    memset(memoria->token, 0, sizeof(memoria->token));
     terminar_texto(nuevo.nombre, sizeof(nuevo.nombre));
+    nuevo.estado = CUENTA_ACTIVA;
+    memset(nuevo.token, 0, sizeof(nuevo.token));
     terminar_texto(memoria->propietario.identificador, sizeof(memoria->propietario.identificador));
 
     if (nuevo.rol != ROL_USUARIO) { responder(0, "Rol no válido para una cuenta nueva"); return; }
@@ -827,23 +856,122 @@ static void crear_usuario_con_clave(const char *clave)
     if (existente >= 0) {
         /* Caso especial: cuenta antigua sin propietario -> se vincula */
         if (lista[existente].rol == ROL_USUARIO && lista[existente].id_propietario < 1) {
-            lista[existente].id_propietario = nuevo.id_propietario;
-            snprintf(lista[existente].clave_hash, sizeof(lista[existente].clave_hash), "%s", nuevo.clave_hash);
-            if (reemplazar_usuario(lista[existente].nombre, &lista[existente]) != 0)
+            Usuario vinculada = lista[existente];
+            vinculada.id_propietario = nuevo.id_propietario;
+            snprintf(vinculada.clave_hash, sizeof(vinculada.clave_hash), "%s", nuevo.clave_hash);
+            if (sesion.rol != ROL_ADMIN) dejar_pendiente(&vinculada, lista, total, token);
+            if (sesion.rol != ROL_ADMIN && token[0] == '\0') {
+                responder(0, "No se pudo generar el token de activación");
+            } else if (reemplazar_usuario(lista[existente].nombre, &vinculada) != 0) {
                 responder(0, "No se pudo actualizar la cuenta anterior");
-            else
-                responder(1, "Cuenta anterior vinculada al propietario correctamente");
+            } else {
+                snprintf(memoria->token, sizeof(memoria->token), "%s", token);
+                responder(1, token[0] ? "Cuenta vinculada. Falta que el administrador la active con tu token."
+                                      : "Cuenta anterior vinculada al propietario correctamente");
+            }
             return;
         }
         responder(0, "Ese nombre de usuario ya existe");
         return;
     }
     if (total >= MAX_REGISTROS) { responder(0, "Ya no hay espacio para más cuentas"); return; }
+    if (sesion.rol != ROL_ADMIN) {
+        dejar_pendiente(&nuevo, lista, total, token);
+        if (token[0] == '\0') { responder(0, "No se pudo generar el token de activación"); return; }
+    }
     if (guardar_usuario(&nuevo) == -1) { responder(0, "No se pudo guardar el usuario"); return; }
-    responder(1, "Cuenta creada correctamente");
+    snprintf(memoria->token, sizeof(memoria->token), "%s", token);
+    responder(1, token[0] ? "Cuenta creada. Falta que el administrador la active con tu token."
+                          : "Cuenta creada y activada correctamente");
 }
 
-/* Admin: lista de cuentas SIN las contraseñas protegidas. */
+/* Marca la cuenta como PENDIENTE con un token nuevo y lo copia en token
+ * (queda vacío si no se pudo generar). */
+static void dejar_pendiente(Usuario *u, const Usuario lista[], int total, char token[TAM_TOKEN])
+{
+    token[0] = '\0';
+    if (generar_token(lista, total, token) != 0) { token[0] = '\0'; return; }
+    u->estado = CUENTA_PENDIENTE;
+    snprintf(u->token, sizeof(u->token), "%s", token);
+}
+
+/* Genera un token aleatorio que no tenga ninguna otra cuenta. 0 = bien. */
+static int generar_token(const Usuario lista[], int total, char token[TAM_TOKEN])
+{
+    const size_t letras = strlen(alfabeto_token);
+    for (int intento = 0; intento < 10; intento++) {
+        unsigned char aleatorio[LONGITUD_TOKEN];
+        if (llenar_aleatorio(aleatorio, sizeof(aleatorio)) != 0) return -1;
+        for (int i = 0; i < LONGITUD_TOKEN; i++) token[i] = alfabeto_token[aleatorio[i] % letras];
+        token[LONGITUD_TOKEN] = '\0';
+        int repetido = 0;
+        for (int i = 0; i < total && !repetido; i++) repetido = strcmp(lista[i].token, token) == 0;
+        if (!repetido) return 0;
+    }
+    return -1;
+}
+
+/* Devuelve la posición de la cuenta PENDIENTE con ese token, o -1.
+ * Antes deja el token en su forma normal (mayúsculas, sin guion). */
+static int buscar_cuenta_pendiente(const Usuario lista[], int total, char token[TAM_TOKEN])
+{
+    char escrito[TAM_TOKEN];
+    terminar_texto(token, TAM_TOKEN);
+    snprintf(escrito, sizeof(escrito), "%s", token);
+    if (!normalizar_token(escrito, token)) return -1;
+    for (int i = 0; i < total; i++)
+        if (lista[i].estado == CUENTA_PENDIENTE && comparar_constante(lista[i].token, token)) return i;
+    return -1;
+}
+
+/* Admin: muestra a qué cuenta y propietario corresponde un token, para
+ * compararlo con la credencial de la persona antes de activarla. */
+static void consultar_token(void)
+{
+    Usuario lista[MAX_REGISTROS];
+    Propietario propietarios[MAX_REGISTROS];
+    int total = leer_usuarios(lista);
+    int num_propietarios = leer_propietarios(propietarios);
+    if (total < 0 || num_propietarios < 0) {
+        responder(0, "No se pudieron leer los archivos de usuarios o propietarios");
+        return;
+    }
+    int i = buscar_cuenta_pendiente(lista, total, memoria->token);
+    if (i < 0) { responder(0, "No hay ninguna cuenta pendiente con ese token"); return; }
+
+    memoria->usuario_nuevo = lista[i];
+    memset(memoria->usuario_nuevo.clave_hash, 0, sizeof(memoria->usuario_nuevo.clave_hash));
+    memset(&memoria->propietario, 0, sizeof(memoria->propietario));
+    int dueno = buscar_propietario_por_id(propietarios, num_propietarios, lista[i].id_propietario);
+    if (dueno >= 0) memoria->propietario = propietarios[dueno];
+    responder(1, "");
+}
+
+/* Admin: activa (aprobar = 1) o rechaza y elimina (aprobar = 0) la cuenta
+ * pendiente con ese token. */
+static void validar_cuenta(void)
+{
+    Usuario lista[MAX_REGISTROS];
+    char texto[TAM_MENSAJE];
+    int total = leer_usuarios(lista);
+    if (total < 0) { responder(0, "No se pudo leer el archivo de usuarios"); return; }
+    int i = buscar_cuenta_pendiente(lista, total, memoria->token);
+    if (i < 0) { responder(0, "No hay ninguna cuenta pendiente con ese token"); return; }
+
+    if (memoria->aprobar) {
+        Usuario activada = lista[i];
+        activada.estado = CUENTA_ACTIVA;
+        memset(activada.token, 0, sizeof(activada.token));
+        if (reemplazar_usuario(lista[i].nombre, &activada) != 0) { responder(0, "No se pudo activar la cuenta"); return; }
+        snprintf(texto, sizeof(texto), "Cuenta \"%s\" activada. Ya puede iniciar sesión.", lista[i].nombre);
+    } else {
+        if (eliminar_usuario(lista[i].nombre) != 0) { responder(0, "No se pudo eliminar la cuenta"); return; }
+        snprintf(texto, sizeof(texto), "Solicitud rechazada: la cuenta \"%s\" se eliminó.", lista[i].nombre);
+    }
+    responder(1, texto);
+}
+
+/* Admin: lista de cuentas SIN las contraseñas protegidas ni los tokens. */
 static void lista_usuarios(void)
 {
     memoria->total = leer_usuarios(memoria->usuarios);
@@ -852,8 +980,10 @@ static void lista_usuarios(void)
         responder(0, "No se pudo leer el archivo de usuarios");
         return;
     }
-    for (int i = 0; i < memoria->total; i++)
+    for (int i = 0; i < memoria->total; i++) {
         memset(memoria->usuarios[i].clave_hash, 0, sizeof(memoria->usuarios[i].clave_hash));
+        memset(memoria->usuarios[i].token, 0, sizeof(memoria->usuarios[i].token));   /* Lo trae la persona */
+    }
     responder(1, "");
 }
 
@@ -999,22 +1129,29 @@ static void eliminar_usuario_solicitado(void)
     responder(1, "Cuenta eliminada correctamente");
 }
 
-/* ===================== 11. Contraseñas ===================== */
+/* ===================== 11. Contraseñas y números aleatorios ===================== */
 
-/* Protege la contraseña con SHA-512 (crypt "$6$") y una "sal" aleatoria. */
-static int generar_hash_clave(const char *clave, char salida[TAM_HASH])
+/* Llena destino con bytes aleatorios seguros del sistema. 0 = bien. */
+static int llenar_aleatorio(unsigned char *destino, size_t cantidad)
 {
-    static const char alfabeto[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    unsigned char aleatorio[16];
     size_t recibido = 0;
-    while (recibido < sizeof(aleatorio)) {
-        ssize_t n = getrandom(aleatorio + recibido, sizeof(aleatorio) - recibido, 0);
+    while (recibido < cantidad) {
+        ssize_t n = getrandom(destino + recibido, cantidad - recibido, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
             return -1;
         }
         recibido += (size_t)n;
     }
+    return 0;
+}
+
+/* Protege la contraseña con SHA-512 (crypt "$6$") y una "sal" aleatoria. */
+static int generar_hash_clave(const char *clave, char salida[TAM_HASH])
+{
+    static const char alfabeto[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    unsigned char aleatorio[16];
+    if (llenar_aleatorio(aleatorio, sizeof(aleatorio)) != 0) return -1;
     char sal[17];
     for (size_t i = 0; i < 16; i++) sal[i] = alfabeto[aleatorio[i] & 63U];
     sal[16] = '\0';
