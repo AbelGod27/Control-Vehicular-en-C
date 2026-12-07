@@ -1,10 +1,115 @@
 /*
  * comun.h
- * Sistema de Control Vehicular - ESCOM (IPN), Sistemas Operativos
- * Autor: Abel Pineda Godinez
+ * -------
+ * Datos y funciones que usan TANTO el servidor COMO el cliente:
+ *   1. Tamaños máximos de los textos.
+ *   2. Estructuras de datos (Usuario, Propietario, Vehiculo).
+ *   3. Catálogos (tipos de propietario y de vehículo).
+ *   4. Validaciones de datos capturados.
  *
- * Definiciones compartidas por servidor y cliente:
- * estructuras Propietario, Vehiculo, Usuario y Movimiento,
- * constantes de tamano y prototipos de las validaciones con regex.
- * (Tareas 1.4 y 1.7)
+ * Al tener las validaciones aquí, el cliente y el servidor revisan
+ * los datos con exactamente las mismas reglas y los mismos mensajes.
  */
+#ifndef COMUN_H
+#define COMUN_H
+
+#include <stddef.h>
+
+/* ===================== 1. Tamaños máximos ===================== */
+
+#define MAX_REGISTROS 200        /* Máximo de registros por archivo */
+
+/* Cada tamaño incluye el '\0' final, por eso son "uno más". */
+#define TAM_IDENT     21         /* Boleta / No. de empleado / INE */
+#define TAM_NOMBRE    61
+#define TAM_TELEFONO  11         /* 10 dígitos */
+#define TAM_CORREO    81
+#define TAM_ESCUELA   61
+#define TAM_PLACA     11
+#define TAM_MARCA     31
+#define TAM_MODELO    31
+#define TAM_COLOR     21
+#define TAM_USUARIO   32         /* Nombre de cuenta */
+#define TAM_CLAVE     64         /* Contraseña en texto (solo viaja, nunca se guarda) */
+#define TAM_HASH      128        /* Contraseña protegida con crypt() */
+#define TAM_MENSAJE   200        /* Mensaje de respuesta del servidor */
+
+#define ANIO_MINIMO   1900
+#define ANIO_MAXIMO   2100
+
+/* ===================== 2. Estructuras ===================== */
+
+/* Cuenta para iniciar sesión. */
+typedef struct {
+    char nombre[TAM_USUARIO];
+    char clave_hash[TAM_HASH];   /* Nunca la contraseña en texto */
+    int rol;                     /* ROL_USUARIO o ROL_ADMIN (memoria.h) */
+    int id_propietario;          /* 0 si es administrador */
+} Usuario;
+
+/* Persona dueña de uno o más vehículos. */
+typedef struct {
+    int id;                      /* Se asigna automáticamente: 1, 2, 3... */
+    int tipo;                    /* Índice en tipos_propietario[] */
+    char identificador[TAM_IDENT];
+    char nombre[TAM_NOMBRE];
+    char apellidos[TAM_NOMBRE];
+    char telefono[TAM_TELEFONO]; /* Opcional */
+    char correo[TAM_CORREO];     /* Opcional */
+    char escuela[TAM_ESCUELA];   /* Opcional */
+} Propietario;
+
+typedef struct {
+    int id;                      /* Se asigna automáticamente */
+    int tipo;                    /* Índice en tipos_vehiculo[] */
+    char placa[TAM_PLACA];       /* Si no tiene placa se genera IPN-0001 */
+    char marca[TAM_MARCA];
+    char modelo[TAM_MODELO];     /* Opcional */
+    int anio;                    /* 0 = no aplica */
+    char color[TAM_COLOR];       /* Opcional */
+    int id_propietario;          /* id del Propietario dueño */
+} Vehiculo;
+
+/* ===================== 3. Catálogos ===================== */
+
+#define NUM_TIPOS_PROPIETARIO 7
+#define NUM_TIPOS_VEHICULO    8
+
+extern const char *tipos_propietario[NUM_TIPOS_PROPIETARIO];
+extern const char *tipos_vehiculo[NUM_TIPOS_VEHICULO];
+
+/* Devuelve el nombre del tipo o "DESCONOCIDO" si el número no es válido. */
+const char *nombre_tipo_propietario(int tipo);
+const char *nombre_tipo_vehiculo(int tipo);
+
+/* ===================== 4. Validaciones ===================== */
+
+/* --- Validaciones básicas: devuelven 1 si el texto es válido, 0 si no --- */
+int es_numero(const char *texto);
+int convertir_entero(const char *texto, int *resultado);
+int solo_letras(const char *texto);
+int texto_descriptivo_valido(const char *texto, int permitir_vacio);
+int identificador_valido(const char *texto);
+int telefono_valido(const char *texto);
+int correo_valido(const char *texto);
+int placa_valida(const char *texto);
+int requiere_placa(int tipo_vehiculo);
+int nombre_usuario_valido(const char *nombre);
+int contrasena_cumple_requisitos(const char *clave);
+
+/* --- Validaciones completas: devuelven NULL si todo está bien,
+ *     o un mensaje que explica el PRIMER error encontrado. --- */
+const char *error_en_propietario(const Propietario *p);
+const char *error_en_vehiculo(const Vehiculo *v);
+
+/* --- Seguridad: pone '\0' al final de cada texto de la estructura.
+ *     El servidor lo usa con los datos que llegan del cliente por si
+ *     algún texto viene sin terminar. --- */
+void terminar_textos_propietario(Propietario *p);
+void terminar_textos_vehiculo(Vehiculo *v);
+void terminar_texto(char *texto, size_t capacidad);
+
+/* Convierte un texto a mayúsculas (solo letras ASCII). */
+void convertir_mayusculas(char *texto);
+
+#endif

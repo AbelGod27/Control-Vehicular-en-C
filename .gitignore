@@ -1,15 +1,14 @@
 # Ejecutables
 servidor
 cliente
-pruebas/prueba_validaciones
-pruebas/prueba_archivos
+pruebas/prueba_servidor
 *.out
 
 # Archivos objeto
 *.o
 
-# Datos del sistema (no se entregan)
-datos/*.txt
+# Datos que crea el servidor (no se entregan)
+*.dat
 
 # Bitacora
 *.log

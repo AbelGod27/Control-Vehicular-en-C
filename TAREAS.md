@@ -5,14 +5,14 @@ probar, hacer commit en git y marcarla aquí cambiando `[ ]` por `[x]`.
 
 ## FASE 0 – PREPARACIÓN
 
-- [ ] **0.1** Instalar herramientas en Ubuntu: build-essential, git, libncurses-dev, libcrypt-dev. Comprobar con gcc --version.
-- [ ] **0.2** Crear el repositorio git y la estructura que genere Claude.
+- [x] **0.1** Instalar herramientas en Ubuntu: build-essential, git, libncurses-dev, libcrypt-dev. Comprobar con gcc --version.
+- [x] **0.2** Crear el repositorio git y la estructura que genere Claude.
 - [ ] **0.3** Repasar: qué es un proceso, un hilo, memoria compartida y un semáforo (explicación de Claude + mis propias notas).
 
 ## FASE 1 – BASES EN C Y MAKEFILE
 
-- [ ] **1.1** "Hola mundo" compilado a mano con gcc y las banderas -Wall -Wextra -Wpedantic -Werror -std=c11.
-- [ ] **1.2** Entender compilación por partes: gcc -c (archivo .o) y enlazado.
+- [x] **1.1** "Hola mundo" compilado a mano con gcc y las banderas -Wall -Wextra -Wpedantic -Werror -std=c11.
+- [x] **1.2** Entender compilación por partes: gcc -c (archivo .o) y enlazado.
 - [ ] **1.3** Escribir MI Makefile: regla por cada .o, reglas servidor, cliente, all y clean.
 - [ ] **1.4** comun.h: definir las estructuras Propietario, Vehiculo, Usuario y Movimiento, y las constantes de tamaño.
 - [ ] **1.5** Aprender expresiones regulares: qué significan ^ $ [ ] { } + * ? | ( ) y las clases [[:digit:]], [[:alpha:]], [[:alnum:]]. Practicar escribiendo patrones en papel y probarlos.

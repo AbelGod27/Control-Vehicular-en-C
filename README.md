@@ -11,8 +11,8 @@ scooters) y las entradas y salidas del plantel.
 
 - Cliente–servidor **sin sockets y sin base de datos**.
 - Comunicación entre procesos con **memoria compartida POSIX** y **semáforos**.
-- El servidor atiende a cada cliente con un **hilo** (pthreads).
-- Solo el servidor lee y escribe los **archivos de texto** de `datos/` y la bitácora.
+- El servidor atiende a cada cliente con un **hilo** (pthreads), hasta 16 clientes a la vez.
+- Solo el servidor lee y escribe los archivos de datos y la bitácora.
 - Validación de todos los campos con **expresiones regulares** (`<regex.h>`).
 - Cliente con interfaz **ncurses responsiva** (se adapta al tamaño de la terminal).
 
@@ -20,22 +20,22 @@ scooters) y las entradas y salidas del plantel.
 
 | Archivo | Qué contiene |
 |---|---|
-| `comun.h` / `comun.c` | Estructuras, constantes y validaciones con regex |
-| `memoria.h` / `memoria.c` | Memoria compartida y semáforos |
-| `archivos.h` / `archivos.c` | Lectura y escritura de los .txt (solo servidor) |
-| `interfaz.h` / `interfaz.c` | Funciones reutilizables de ncurses (cliente) |
+| `comun.h` / `comun.c` | Estructuras, catálogos y todas las validaciones (las usan cliente y servidor) |
+| `memoria.h` / `memoria.c` | Memoria compartida y semáforos (lado servidor y lado cliente) |
+| `archivos.h` / `archivos.c` | Lectura y escritura de los `.dat` (solo servidor) |
 | `servidor.c` | Programa servidor |
-| `cliente.c` | Programa cliente |
-| `pruebas/` | Programas de prueba propios |
-| `datos/` | Archivos de datos .txt (no se suben a git) |
-| `Makefile` | Reglas de compilación (pendiente, tarea 1.3) |
+| `cliente.c` | Programa cliente (incluye la interfaz ncurses) |
+| `pruebas/prueba_servidor.c` | Prueba automática del servidor |
+| `Makefile` | Reglas de compilación |
+| `TAREAS.md` | Lista de tareas del proyecto |
+| `CAMBIOS.md` | Revisión y cambios de la versión 2 |
 
 ## Requisitos
 
 En Ubuntu (o WSL):
 
 ```
-sudo apt install build-essential git libncurses-dev libcrypt-dev
+sudo apt install build-essential libncurses-dev libcrypt-dev
 ```
 
 ## Cómo compilar y ejecutar
@@ -45,16 +45,46 @@ Se compila con `make`, sin advertencias (`-Wall -Wextra -Wpedantic -Werror -std=
 ```
 make            # compila servidor y cliente
 ./servidor      # en una terminal
-./cliente       # en otra terminal (puede haber varios)
-make clean      # borra ejecutables y archivos .o
+./cliente       # en otra terminal (puede haber varios, hasta 16)
+make clean      # borra los ejecutables
 ```
 
-## Formato de los archivos de datos
+Para cerrar el servidor presiona `Ctrl+C`.
 
-Un registro por línea, campos separados por `|`. Ejemplo de `propietarios.txt`:
+## Cuenta de administrador
+
+La primera vez que se ejecuta el servidor (cuando no existe `usuarios.dat`)
+se crea esta cuenta:
 
 ```
-1|ALUMNO|2023630145|Abel|Pineda Godinez|5512345678|abel@ipn.mx|ESCOM
+Usuario:    admin
+Contraseña: Admin-Emilio123!
 ```
 
-(El formato completo de cada archivo se documenta en la tarea 2.1.)
+Si ya tenías un `usuarios.dat` creado con la versión anterior, la contraseña
+de admin sigue siendo la de antes (`AdminCV2026!`). Para usar la nueva, borra
+`usuarios.dat` antes de iniciar el servidor.
+
+## Teclas del cliente
+
+- Flechas o números: elegir una opción
+- ENTER: aceptar / siguiente campo (en el último campo de un formulario: guardar)
+- TAB: siguiente campo de un formulario
+- ESC: regresar (en el panel principal pregunta antes de cerrar sesión)
+- Ctrl+U: borrar todo el campo
+- RePág / AvPág: moverse en listas largas
+
+## Archivos que crea el servidor
+
+En la carpeta desde donde se ejecuta: `propietarios.dat`, `vehiculos.dat`,
+`usuarios.dat`, `movimientos.dat` (registros binarios de tamaño fijo) y la
+bitácora `control_vehicular.log`. No se suben a git.
+
+## Prueba automática del servidor
+
+```
+make prueba
+```
+
+En una carpeta vacía: terminal 1 `ruta/servidor`, terminal 2
+`ruta/pruebas/prueba_servidor`. Debe terminar con `FALLOS: 0`.
