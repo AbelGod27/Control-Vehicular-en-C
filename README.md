@@ -27,7 +27,6 @@ scooters) y las entradas y salidas del plantel.
 | `cliente.c` | Programa cliente (incluye la interfaz ncurses) |
 | `pruebas/prueba_servidor.c` | Prueba automática del servidor |
 | `Makefile` | Reglas de compilación |
-| `TAREAS.md` | Lista de tareas del proyecto |
 | `CAMBIOS.md` | Revisión y cambios de la versión 2 |
 
 ## Requisitos

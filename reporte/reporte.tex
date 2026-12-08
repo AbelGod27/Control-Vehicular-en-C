@@ -1,0 +1,1282 @@
+% =====================================================================
+%  Reporte - Fase 4. Prototipo final y presentación del proyecto
+%  Sistema de Control Vehicular (Sistemas Operativos, ESCOM - IPN)
+%
+%  Formato: Times New Roman 11 pt, títulos de 14 y 12 pt, interlineado 1.5.
+%  Lo que está en ROJO (\pendiente{...}) lo debe llenar el equipo.
+% =====================================================================
+\documentclass[11pt,letterpaper]{article}
+
+% ---------- Idioma y letra ----------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[spanish,es-noshorthands,es-tabla]{babel}
+\usepackage{lmodern}                      % Letra del código (monoespaciada)
+\usepackage{mathptmx}                     % Times New Roman (texto y fórmulas)
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{setspace}
+\onehalfspacing                           % Interlineado 1.5
+
+% ---------- Títulos: 14 pt (secciones) y 12 pt (subsecciones) ----------
+\usepackage{titlesec}
+\titleformat{\section}{\fontsize{14}{17}\selectfont\bfseries}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\fontsize{12}{15}\selectfont\bfseries}{\thesubsection.}{0.6em}{}
+\titleformat{\subsubsection}{\fontsize{12}{15}\selectfont\bfseries\itshape}{\thesubsubsection.}{0.6em}{}
+\titlespacing*{\section}{0pt}{14pt}{8pt}
+\titlespacing*{\subsection}{0pt}{12pt}{6pt}
+\titlespacing*{\subsubsection}{0pt}{10pt}{4pt}
+
+% ---------- Paquetes ----------
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,calc,babel}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+
+% ---------- Encabezado y pie ----------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Sistema de Control Vehicular}
+\fancyhead[R]{\small Sistemas Operativos -- Fase 4}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ---------- Datos del equipo (LLENAR) ----------
+\newcommand{\pendiente}[1]{\textcolor{red}{[#1]}}
+\newcommand{\grupo}{4CV2}
+\newcommand{\profesor}{José Alfredo Jiménez Benítez}
+\newcommand{\fechaentrega}{7 de diciembre de 2026}
+\newcommand{\integranteA}{Heredia García Raúl Azeem}
+\newcommand{\integranteB}{González Cariño Yadira}
+\newcommand{\integranteC}{Molina Cordova Carlos Emilio}
+\newcommand{\integranteD}{Pineda Godinez Abel}
+
+% ---------- Rutas: funciona desde reporte/ o desde la raíz del proyecto ----------
+\IfFileExists{../servidor.c}{\newcommand{\raiz}{../}}{\newcommand{\raiz}{}}
+\IfFileExists{capturas/bienvenida.png}{\newcommand{\capdir}{capturas/}}{\newcommand{\capdir}{reporte/capturas/}}
+
+% ---------- Código y capturas ----------
+\newcommand{\cod}[1]{\texttt{\detokenize{#1}}}
+\definecolor{fondo}{RGB}{247,247,247}
+\definecolor{comentario}{RGB}{0,110,0}
+\definecolor{clave}{RGB}{0,0,160}
+\definecolor{cadena}{RGB}{160,30,30}
+\definecolor{terminal}{RGB}{30,30,30}
+
+\lstset{
+  inputencoding=utf8, extendedchars=true,
+  literate=
+    {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+    {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+    {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {ü}{{\"u}}1 {¿}{{\textquestiondown}}1
+    {¡}{{\textexclamdown}}1 {’}{{'}}1 {─}{{-}}1,
+  columns=fullflexible, keepspaces=true, showstringspaces=false,
+  breaklines=true, breakatwhitespace=false, tabsize=4,
+  frame=single, rulecolor=\color{black!25}, backgroundcolor=\color{fondo},
+  xleftmargin=2pt, xrightmargin=2pt, aboveskip=6pt, belowskip=6pt
+}
+\lstdefinestyle{codigo}{
+  language=C, basicstyle=\ttfamily\scriptsize\setstretch{1},
+  keywordstyle=\color{clave}\bfseries, commentstyle=\color{comentario}\itshape,
+  stringstyle=\color{cadena}, numbers=left, numberstyle=\tiny\color{black!50},
+  numbersep=6pt, xleftmargin=16pt
+}
+\lstdefinestyle{pantalla}{
+  basicstyle=\ttfamily\footnotesize\setstretch{1}, columns=fixed,
+  backgroundcolor=\color{white}, rulecolor=\color{terminal}, framerule=0.8pt
+}
+\lstdefinestyle{consola}{
+  basicstyle=\ttfamily\scriptsize\setstretch{1}, columns=fixed
+}
+\renewcommand{\lstlistingname}{Código}
+\renewcommand{\lstlistlistingname}{Índice de códigos}
+
+% Capturas: si existe capturas/NOMBRE.png se usa la imagen; si no, el texto
+% real de la terminal (capturas/NOMBRE.txt).
+% \pantalla{archivo}{título}{etiqueta}  -> pantalla del cliente (80x24)
+% \consola{archivo}{título}{etiqueta}   -> salida de una terminal
+\newcommand{\pantalla}[3]{%
+  \begin{figure}[H]\centering
+  \IfFileExists{\capdir#1.png}{\includegraphics[width=0.86\textwidth]{\capdir#1.png}}{%
+    \begin{minipage}{0.86\textwidth}
+    \lstinputlisting[style=pantalla]{\capdir#1.txt}
+    \end{minipage}}
+  \caption{#2}\label{#3}
+  \end{figure}}
+\newcommand{\consola}[3]{%
+  \begin{figure}[H]\centering
+  \IfFileExists{\capdir#1.png}{\includegraphics[width=\textwidth]{\capdir#1.png}}{%
+    \lstinputlisting[style=consola]{\capdir#1.txt}}
+  \caption{#2}\label{#3}
+  \end{figure}}
+
+% ---------- Estilos de los diagramas ----------
+\tikzset{
+  caja/.style={draw, rounded corners=3pt, align=center, minimum height=9mm,
+               inner sep=4pt, font=\small, fill=white},
+  proceso/.style={caja, fill=blue!8},
+  memoria/.style={caja, fill=orange!12},
+  archivo/.style={caja, shape=cylinder, shape border rotate=90, aspect=0.18,
+                  fill=green!10, minimum height=11mm},
+  hilo/.style={caja, fill=violet!8, font=\footnotesize},
+  flecha/.style={-{Stealth[length=2.2mm]}, thick},
+  doble/.style={{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}, thick},
+  nota/.style={font=\footnotesize\itshape, align=center}
+}
+
+% =====================================================================
+\begin{document}
+
+% ========================== 1. PORTADA ==========================
+\begin{titlepage}
+\thispagestyle{empty}
+\centering
+\begin{minipage}{0.18\textwidth}\centering
+  \IfFileExists{logo_ipn.png}{\includegraphics[width=\textwidth]{logo_ipn.png}}{\pendiente{Logo IPN}}
+\end{minipage}\hfill
+\begin{minipage}{0.6\textwidth}\centering
+  {\fontsize{14}{18}\selectfont\bfseries Instituto Politécnico Nacional\par}
+  \vspace{4pt}
+  {\fontsize{12}{15}\selectfont Escuela Superior de Cómputo\par}
+\end{minipage}\hfill
+\begin{minipage}{0.18\textwidth}\centering
+  \IfFileExists{logo_escom.png}{\includegraphics[width=\textwidth]{logo_escom.png}}{\pendiente{Logo ESCOM}}
+\end{minipage}
+
+\vspace{2.2cm}
+{\fontsize{12}{15}\selectfont Sistemas Operativos\par}
+\vspace{1.2cm}
+{\fontsize{14}{18}\selectfont\bfseries Fase 4. Prototipo final y presentación del proyecto\par}
+\vspace{0.8cm}
+{\fontsize{14}{20}\selectfont\bfseries SISTEMA DE CONTROL VEHICULAR\par}
+\vspace{0.3cm}
+{\large Control de acceso de vehículos con procesos, hilos,\\ memoria compartida y semáforos en lenguaje C\par}
+
+\vfill
+\begin{tabular}{rl}
+\textbf{Equipo:} & \integranteA \\
+                 & \integranteB \\
+                 & \integranteC \\
+                 & \integranteD \\[6pt]
+\textbf{Grupo:}  & \grupo \\[6pt]
+\textbf{Profesor:} & \profesor \\[6pt]
+\textbf{Fecha:}  & \fechaentrega \\
+\end{tabular}
+\vspace{1.5cm}
+\end{titlepage}
+
+% ========================== 2. RESUMEN ==========================
+\pagenumbering{roman}
+\section*{Resumen}
+\addcontentsline{toc}{section}{Resumen}
+
+Este reporte presenta el prototipo final del \emph{Sistema de Control Vehicular}, un
+sistema cliente-servidor escrito en lenguaje C para Linux que registra a los propietarios
+de vehículos de una escuela (alumnos, docentes, egresados, personal, directivos, visitantes
+y proveedores), sus vehículos y cada entrada y salida del plantel. El servidor es un proceso
+que atiende a cada cliente con un hilo propio (\emph{pthreads}); la comunicación se hace sin
+sockets, con una memoria compartida POSIX privada por cliente y un par de semáforos con
+nombre (petición y respuesta). Toda la información se guarda en archivos de texto que solo
+abre el servidor, sin gestores de bases de datos, y su acceso entre hilos se protege con un
+candado de lectura y escritura.
+
+El cliente tiene una interfaz de texto hecha con \emph{ncurses} que se adapta al tamaño de
+la terminal. Las personas crean su propia cuenta en tres pasos con todos sus campos
+validados; la cuenta queda pendiente hasta que el administrador revisa los datos con un
+\emph{token} de activación. Las contraseñas se guardan protegidas con SHA-512
+(\cod{crypt}) y sal aleatoria. El administrador gestiona propietarios, vehículos y cuentas,
+registra entradas y salidas, consulta el historial y los vehículos que están dentro del
+plantel. El servidor muestra en la terminal y guarda en una bitácora cada acción que se
+solicita, detecta clientes que se desconectan y avisa a los clientes cuando deja de
+funcionar. El sistema compila sin errores ni advertencias con \cod{make} y una prueba
+automática de 85 casos verifica su funcionamiento.
+
+\medskip
+\noindent\textbf{Palabras clave:} sistemas operativos, memoria compartida, semáforos POSIX,
+hilos, ncurses, control de acceso vehicular.
+
+% ========================== 3. ÍNDICES ==========================
+\clearpage
+\tableofcontents
+\clearpage
+\listoffigures
+\addcontentsline{toc}{section}{Índice de figuras}
+\listoftables
+\addcontentsline{toc}{section}{Índice de tablas}
+\lstlistoflistings
+\addcontentsline{toc}{section}{Índice de códigos}
+\clearpage
+\pagenumbering{arabic}
+
+% ========================== 4. INTRODUCCIÓN ==========================
+\section{Introducción}
+
+En una escuela entran y salen todos los días automóviles, motocicletas, bicicletas y
+vehículos de proveedores. Llevar ese control en papel hace difícil saber quién es el dueño de
+un vehículo, si un vehículo sigue dentro del plantel o a qué hora entró. Este proyecto
+resuelve ese problema con un sistema de cómputo y, al mismo tiempo, aplica los temas
+centrales de la materia de Sistemas Operativos: procesos, hilos, comunicación entre procesos
+mediante memoria compartida, sincronización con semáforos y candados, manejo de señales y
+de archivos.
+
+\subsection{Descripción del proyecto}
+
+El sistema está formado por dos programas que se ejecutan en la misma computadora:
+
+\begin{itemize}
+  \item \textbf{Servidor} (\cod{servidor}): administra los archivos de datos, valida cada
+        operación, aplica los permisos según el rol de la sesión y registra en una bitácora
+        todo lo que se le pide. Atiende hasta 16 clientes al mismo tiempo, cada uno con un
+        hilo propio.
+  \item \textbf{Cliente} (\cod{cliente}): es la interfaz con la que trabajan los usuarios y
+        el administrador. Muestra las pantallas con \emph{ncurses}, valida lo que se escribe
+        y envía las peticiones al servidor por memoria compartida.
+\end{itemize}
+
+Hay tres tipos de participantes. Una \textbf{persona sin sesión} solo puede crear su cuenta
+o iniciar sesión. Un \textbf{usuario} consulta sus vehículos y su perfil. El
+\textbf{administrador} valida las cuentas nuevas, gestiona propietarios, vehículos y cuentas,
+y registra las entradas y salidas en la caseta.
+
+\subsection{Objetivos que debe cumplir el proyecto}
+
+\paragraph{Objetivo general.} Desarrollar en lenguaje C un sistema cliente-servidor de
+control vehicular que se comunique mediante memoria compartida, semáforos e hilos, con
+interfaz en \emph{ncurses} y almacenamiento en archivos administrados por el servidor.
+
+\paragraph{Objetivos específicos.}
+\begin{enumerate}
+  \item Comunicar cliente y servidor sin sockets: con una memoria compartida privada por
+        cliente y semáforos POSIX.
+  \item Atender a varios clientes al mismo tiempo con un hilo por cliente y proteger los
+        archivos compartidos contra condiciones de carrera.
+  \item Guardar la información en archivos de texto, sin gestores de bases de datos.
+  \item Proteger las contraseñas con una función de \emph{hash} con sal y exigir
+        contraseñas seguras.
+  \item Validar todos los campos que escribe el usuario e indicar exactamente qué está mal.
+  \item Mostrar en la terminal del servidor todas las acciones solicitadas (bitácora).
+  \item Detectar cuando el servidor no está activo o deja de funcionar y avisarlo en el
+        cliente.
+\end{enumerate}
+
+\subsection{Justificación}
+
+El control de acceso vehicular necesita que varias casetas o terminales consulten y
+modifiquen la misma información al mismo tiempo, sin que dos registros simultáneos dejen los
+datos inconsistentes (por ejemplo, dos entradas del mismo vehículo). Es justamente el tipo de
+problema que resuelve un sistema operativo con sus mecanismos de concurrencia y
+sincronización. Implementarlo con las llamadas al sistema de POSIX, en lugar de usar una base
+de datos o un servidor web, obliga a resolver directamente la creación y limpieza de
+recursos compartidos, la exclusión mutua y la detección de procesos caídos, que son los
+objetivos de aprendizaje de la materia.
+
+\subsection{Estado del arte}
+
+Los sistemas comerciales de control de acceso vehicular suelen combinar varias tecnologías:
+\begin{itemize}
+  \item \textbf{Identificación del vehículo}: tarjetas de proximidad o etiquetas RFID
+        pegadas en el parabrisas, y cámaras con reconocimiento automático de placas
+        (\emph{ANPR/LPR}).
+  \item \textbf{Barreras y plumas} controladas por un equipo en la caseta.
+  \item \textbf{Software de gestión} con base de datos relacional, interfaz web y reportes.
+\end{itemize}
+
+Estos sistemas dependen de hardware especializado y de un gestor de bases de datos. En el
+ámbito académico, los sistemas de este tipo se usan para estudiar la comunicación entre
+procesos: Kerrisk~\cite{kerrisk} y Stevens y Rago~\cite{stevens} describen el modelo de
+memoria compartida con semáforos como uno de los mecanismos de IPC más rápidos en UNIX,
+porque los datos no se copian a través del núcleo en cada mensaje. La
+Tabla~\ref{tab:estado-arte} compara ambos enfoques.
+
+\begin{table}[H]\centering
+\caption{Comparación con los sistemas comerciales de control vehicular}\label{tab:estado-arte}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.2cm}XX}
+\toprule
+\textbf{Aspecto} & \textbf{Sistemas comerciales} & \textbf{Este proyecto} \\
+\midrule
+Identificación & RFID o lectura de placas & Placa o ID escritos en la caseta \\
+Comunicación & Red (TCP/IP, web) & Memoria compartida y semáforos POSIX \\
+Almacenamiento & Gestor de bases de datos & Archivos de texto del servidor \\
+Concurrencia & Resuelta por el gestor & Hilos y candado de lectura y escritura \\
+Interfaz & Web o escritorio & Terminal con \emph{ncurses} \\
+Costo & Licencias y hardware & Software libre, sin hardware extra \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Productos esperados}
+
+\begin{itemize}
+  \item El programa \cod{servidor} y el programa \cod{cliente} (para usuarios y
+        administrador), con su código fuente en C (\cod{.c} y \cod{.h}).
+  \item El archivo \cod{Makefile} para compilar todo con \cod{make}.
+  \item Los archivos de datos de texto que crea el servidor.
+  \item Una prueba automática del servidor (\cod{pruebas/prueba_servidor.c}).
+  \item Las instrucciones de compilación y ejecución (\cod{README.md}).
+  \item Este reporte.
+\end{itemize}
+
+% ========================== 5. MARCO TEÓRICO ==========================
+\section{Marco teórico}
+
+\subsection{Sistema operativo}
+Un sistema operativo es el programa que administra los recursos de la computadora
+(procesador, memoria, dispositivos y archivos) y ofrece a los programas una interfaz para
+usarlos de forma segura y ordenada~\cite{silberschatz,tanenbaum}. Los programas de este
+proyecto usan esa interfaz mediante llamadas al sistema definidas por el estándar POSIX.
+
+\subsection{Procesos}
+Un proceso es un programa en ejecución, con su propio espacio de direcciones. Los procesos
+están aislados entre sí: uno no puede leer la memoria de otro sin un mecanismo explícito de
+comunicación~\cite{silberschatz}. En el proyecto, el servidor y cada cliente son procesos
+distintos; el servidor detecta si un cliente sigue vivo con \cod{kill(pid, 0)}, que no envía
+ninguna señal y solo comprueba que el proceso exista~\cite{man-kill}.
+
+\subsection{Hilos}
+Un hilo es una secuencia de ejecución dentro de un proceso; los hilos de un mismo proceso
+comparten la memoria global y los archivos abiertos~\cite{butenhof}. Con la biblioteca
+\emph{pthreads}, \cod{pthread_create} crea un hilo y \cod{pthread_detach} indica que sus
+recursos se liberen solos al terminar. El servidor crea un hilo por cada cliente conectado.
+Para que cada hilo vea solo la memoria de su cliente, el apuntador \cod{memoria} se declara
+\cod{_Thread_local} (almacenamiento local de cada hilo, estándar C11~\cite{c11}).
+
+\subsection{Comunicación entre procesos: memoria compartida POSIX}
+La memoria compartida permite que varios procesos mapeen la misma región de memoria física
+en su espacio de direcciones~\cite{man-shm}. Con POSIX se usa:
+\cod{shm_open} para crear o abrir el objeto por nombre (aparece en \cod{/dev/shm}),
+\cod{ftruncate} para darle tamaño, \cod{mmap} para mapearlo, \cod{munmap} para desmapearlo y
+\cod{shm_unlink} para borrarlo. Es el mecanismo de IPC más rápido porque los datos no pasan
+por el núcleo, pero no incluye sincronización: se necesita un mecanismo adicional para saber
+cuándo hay datos listos~\cite{kerrisk}.
+
+\subsection{Semáforos POSIX}
+Un semáforo es un contador entero no negativo con dos operaciones atómicas:
+\cod{sem_wait} (decrementa; si vale cero, espera) y \cod{sem_post} (incrementa y despierta a
+quien espera)~\cite{man-sem}. Los semáforos con nombre (\cod{sem_open}) sirven entre procesos
+distintos. Un semáforo iniciado en 1 funciona como candado (exclusión mutua) y uno iniciado
+en 0 funciona como aviso entre procesos. \cod{sem_timedwait} permite esperar con un límite de
+tiempo, lo que evita que un proceso se quede bloqueado para siempre si el otro se cae.
+
+\subsection{Sincronización entre hilos}
+Una condición de carrera ocurre cuando el resultado depende del orden en que se ejecutan
+hilos que acceden a los mismos datos~\cite{silberschatz}. Para evitarla se usan:
+\begin{itemize}
+  \item \textbf{Mutex} (\cod{pthread_mutex_t}): solo un hilo a la vez entra a la sección
+        crítica.
+  \item \textbf{Candado de lectura y escritura} (\cod{pthread_rwlock_t}): varios hilos
+        pueden leer al mismo tiempo, pero quien escribe entra solo.
+  \item \textbf{Variables atómicas} (\cod{_Atomic}, C11): lecturas y escrituras indivisibles
+        sin candado, útiles para banderas.
+\end{itemize}
+
+\subsection{Señales}
+Una señal es una notificación asíncrona que el sistema envía a un proceso~\cite{kerrisk}:
+\cod{SIGINT} (Ctrl+C), \cod{SIGTERM} (terminación), \cod{SIGHUP} (se cerró la terminal) y
+\cod{SIGPIPE} (se escribió en una tubería cerrada). Dentro de un manejador de señal solo se
+deben usar funciones seguras ante señales, como \cod{sem_post}; por eso los manejadores del
+proyecto solo cambian una bandera y avisan.
+
+\subsection{Archivos y entrada/salida}
+El servidor usa la biblioteca estándar de C (\cod{fopen}, \cod{fgets}, \cod{fprintf}) para
+leer y escribir archivos de texto. Para que un archivo nunca quede a medias, se escribe
+completo en un archivo temporal y luego se reemplaza con \cod{rename}, que en POSIX es una
+operación atómica~\cite{stevens}.
+
+\subsection{Protección de contraseñas}
+Las contraseñas no se cifran (el cifrado es reversible) sino que se transforman con una
+función \emph{hash} de un solo sentido. La función \cod{crypt} con el formato \texttt{\$6\$}
+aplica SHA-512 con una \emph{sal} aleatoria y miles de rondas, de modo que dos contraseñas
+iguales producen resultados distintos y probar contraseñas por fuerza bruta resulta
+costoso~\cite{man-crypt}. Para comprobar una contraseña se vuelve a calcular el \emph{hash}
+con la misma sal y se comparan los resultados.
+
+\subsection{ncurses}
+\emph{ncurses} es una biblioteca para crear interfaces de texto en la terminal: permite
+escribir en cualquier posición (\cod{mvprintw}), usar colores, leer teclas especiales como
+las flechas (\cod{keypad}) y redibujar solo lo que cambió~\cite{ncurses}. Cuando la ventana
+cambia de tamaño, \cod{getch} devuelve la tecla especial \cod{KEY_RESIZE}.
+
+\subsection{Compilación con gcc y make}
+\cod{gcc} compila el código C; las opciones \cod{-Wall}, \cod{-Wextra} y \cod{-Wpedantic} activan las
+advertencias y \cod{-Werror} las convierte en errores, de modo que el programa no compila si
+tiene alguna advertencia. \cod{make} lee el archivo \cod{Makefile} y compila solo lo
+necesario~\cite{make}.
+
+% ========================== 6. PROTOTIPO INICIAL ==========================
+\section{Prototipo inicial}
+
+El prototipo inicial (fases anteriores) ya tenía la arquitectura cliente-servidor con
+memoria compartida, semáforos e hilos, y las pantallas principales en \emph{ncurses}. La
+Tabla~\ref{tab:inicial-final} resume cómo era y qué se cambió para el prototipo final.
+
+\begin{table}[H]\centering
+\caption{Diferencias entre el prototipo inicial y el prototipo final}\label{tab:inicial-final}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3cm}XX}
+\toprule
+\textbf{Aspecto} & \textbf{Prototipo inicial} & \textbf{Prototipo final} \\
+\midrule
+Almacenamiento & Archivos binarios \cod{.dat} & Archivos de texto \cod{.txt}, legibles;
+  los \cod{.dat} se convierten solos \\
+Registro de cuentas & El administrador creaba las cuentas & Cada persona registra sus datos;
+  el administrador los valida con un token \\
+Inicio de sesión & Nombre de usuario libre & Boleta, No. de empleado o INE (una cuenta por
+  persona) \\
+Mensajes de error & Genéricos & Indican cada campo con error y el motivo \\
+Pantallas & Tamaño fijo & Se adaptan al tamaño de la terminal (mínimo 80x24) \\
+Historial & Máximo 200 movimientos & Sin límite (el archivo crece; se muestran los 200 más
+  recientes) \\
+Cierre del servidor & Solo con Ctrl+C & También al cerrar la ventana (\cod{SIGHUP}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Los diagramas, los programas, el código explicado, los archivos de datos y las capturas que
+pide esta sección se presentan actualizados en la sección~\ref{sec:final}, porque
+corresponden al mismo sistema en su versión final. Los puntos a evaluar de los apartados 6.1,
+6.2 y 6.3 son los mismos que los de 7.1, 7.2 y 7.3, y su cumplimiento se detalla en las
+Tablas~\ref{tab:eval-cliente}, \ref{tab:eval-servidor} y~\ref{tab:eval-admin}.
+
+% ========================== 7. PROTOTIPO FINAL ==========================
+\section{Prototipo final}\label{sec:final}
+
+\subsection{Adaptación de los puntos a evaluar}
+
+Los puntos de evaluación de la práctica están escritos para una tienda en línea (artículos,
+carrito de compras y ventas). En el Sistema de Control Vehicular cada elemento tiene un
+equivalente, como muestra la Tabla~\ref{tab:equivalencias}.
+
+\begin{table}[H]\centering
+\caption{Equivalencia entre los puntos a evaluar y el Sistema de Control Vehicular}\label{tab:equivalencias}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.6cm}X}
+\toprule
+\textbf{En la rúbrica (tienda)} & \textbf{En este sistema} \\
+\midrule
+Artículos o productos & Vehículos registrados y sus propietarios \\
+Archivo de artículos & \cod{vehiculos.txt} y \cod{propietarios.txt} \\
+Agregar al carrito y comprar & Registrar la entrada o la salida de un vehículo en la caseta \\
+Archivo de carrito y de ventas & \cod{movimientos.txt} (historial de entradas y salidas) \\
+Reportes de venta & Historial de movimientos (con filtro por placa) y vehículos dentro
+  del plantel \\
+Archivo de usuarios & \cod{usuarios.txt} (contraseñas protegidas con SHA-512) \\
+Programa del administrador & El mismo \cod{cliente}: al iniciar sesión como administrador
+  muestra el panel de administración \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Diagramas de bloques del funcionamiento del sistema}
+
+\subsubsection{Arquitectura general}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=7mm and 9mm]
+  % Servidor
+  \node[proceso, minimum width=4.2cm, minimum height=12mm] (main) {\textbf{Servidor}\\hilo principal};
+  \node[hilo, below left=9mm and -6mm of main] (h1) {Hilo del\\cliente 1};
+  \node[hilo, below=9mm of main] (h2) {Hilo del\\cliente 2};
+  \node[hilo, below right=9mm and -6mm of main] (hn) {Hilo del\\cliente $n$};
+  \node[draw, dashed, rounded corners, inner sep=6pt, fit=(main)(h1)(h2)(hn),
+        label={[font=\footnotesize, xshift=-18mm]above:Proceso servidor}] (srv) {};
+  % Área de control
+  \node[memoria, above=13mm of main, minimum width=6cm] (ctrl)
+       {\textbf{Área de control} (\cod{/cv_control_v5})\\16 lugares $\cdot$ semáforos \emph{candado} y \emph{nuevo cliente}};
+  % Archivos
+  \node[archivo, right=18mm of hn] (txt) {Archivos\\\cod{.txt}};
+  % Memorias privadas
+  \node[memoria, below=12mm of h1] (m1) {Memoria\\privada 1};
+  \node[memoria, below=12mm of h2] (m2) {Memoria\\privada 2};
+  \node[memoria, below=12mm of hn] (mn) {Memoria\\privada $n$};
+  % Clientes
+  \node[proceso, below=9mm of m1] (c1) {Cliente 1\\(ncurses)};
+  \node[proceso, below=9mm of m2] (c2) {Cliente 2\\(ncurses)};
+  \node[proceso, below=9mm of mn] (cn) {Cliente $n$\\(ncurses)};
+
+  \draw[flecha] (main) -- (h1); \draw[flecha] (main) -- (h2); \draw[flecha] (main) -- (hn);
+  \draw[doble] (ctrl) -- (main);
+  \draw[doble] (h1) -- (m1); \draw[doble] (h2) -- (m2); \draw[doble] (hn) -- (mn);
+  \draw[doble] (m1) -- (c1); \draw[doble] (m2) -- (c2); \draw[doble] (mn) -- (cn);
+  \draw[doble] (hn) -- node[nota, above]{rwlock} (txt);
+  \draw[flecha, dashed] (c1.west) -- ++(-0.6,0) |- node[nota, pos=0.25, left]{se anota}(ctrl.west);
+\end{tikzpicture}
+\caption{Arquitectura general del sistema}\label{fig:arquitectura}
+\end{figure}
+
+La Figura~\ref{fig:arquitectura} muestra los bloques del sistema. El \textbf{servidor} crea
+al iniciar un \emph{área de control} en memoria compartida con 16 lugares y dos semáforos
+con nombre: un \emph{candado} para modificar los lugares y un aviso de \emph{nuevo cliente}.
+Cada \textbf{cliente} crea su propia \textbf{memoria privada} (la estructura \cod{Memoria})
+con dos semáforos (petición y respuesta), anota sus nombres en un lugar libre del área de
+control y avisa al servidor. El hilo principal del servidor abre esa memoria y crea un
+\textbf{hilo} dedicado a ese cliente. A partir de ese momento el cliente y su hilo se
+comunican solo por su memoria privada. Los \textbf{archivos de texto} solo los abre el
+servidor, y los hilos los comparten protegidos por un candado de lectura y escritura.
+
+\subsubsection{Conexión de un cliente}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=5mm]
+  \node[caja, text width=13cm, align=left] (p1) {\textbf{1.} El cliente abre el área de control. Si no existe o el servidor no está vivo:
+        \emph{``No se pudo conectar con el servidor. Primero ejecuta ./servidor''}.};
+  \node[caja, text width=13cm, align=left, below=of p1] (p2) {\textbf{2.} Crea su memoria privada
+        (\cod{shm_open}, \cod{ftruncate}, \cod{mmap}) y sus semáforos de petición y respuesta (\cod{sem_open}).};
+  \node[caja, text width=13cm, align=left, below=of p2] (p3) {\textbf{3.} Toma el candado del área de control, busca un lugar libre,
+        escribe su PID y los nombres de su memoria y semáforos, y suelta el candado.};
+  \node[caja, text width=13cm, align=left, below=of p3] (p4) {\textbf{4.} Hace \cod{sem_post} al semáforo \emph{nuevo cliente}.};
+  \node[caja, text width=13cm, align=left, below=of p4, fill=blue!8] (p5) {\textbf{5.} El servidor despierta, abre la memoria y los
+        semáforos de ese cliente, marca el lugar como atendido y crea su hilo (\cod{pthread_create}).};
+  \foreach \a/\b in {p1/p2,p2/p3,p3/p4,p4/p5} \draw[flecha] (\a) -- (\b);
+\end{tikzpicture}
+\caption{Secuencia de conexión de un cliente con el servidor}\label{fig:conexion}
+\end{figure}
+
+\subsubsection{Recorrido de una petición}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=6mm and 14mm]
+  \node[proceso, text width=4.1cm] (a) {Cliente llena la memoria privada (operación y datos)};
+  \node[caja, text width=4.1cm, below=of a] (b) {\cod{sem_post(peticion)}};
+  \node[hilo, text width=4.1cm, right=of b] (c) {Hilo: \cod{sem_timedwait(peticion)}};
+  \node[hilo, text width=4.1cm, below=of c] (d) {Revisa permisos según el rol de la sesión};
+  \node[hilo, text width=4.1cm, below=of d] (e) {Toma el \emph{rwlock} (lectura o escritura)};
+  \node[archivo, right=10mm of e] (f) {Archivos\\\cod{.txt}};
+  \node[hilo, text width=4.1cm, below=of e] (g) {Escribe la respuesta y la bitácora; suelta el \emph{rwlock}};
+  \node[caja, text width=4.1cm, left=of g] (h) {\cod{sem_post(respuesta)}};
+  \node[proceso, text width=4.1cm, above=of h] (i) {Cliente muestra el resultado};
+  \draw[flecha] (a) -- (b); \draw[flecha] (b) -- (c); \draw[flecha] (c) -- (d);
+  \draw[flecha] (d) -- (e); \draw[doble] (e) -- (f); \draw[flecha] (e) -- (g);
+  \draw[flecha] (g) -- (h); \draw[flecha] (h) -- (i);
+\end{tikzpicture}
+\caption{Recorrido de una petición del cliente al servidor y de regreso}\label{fig:peticion}
+\end{figure}
+
+Cada operación sigue el recorrido de la Figura~\ref{fig:peticion}. El cliente escribe el
+código de la operación y sus datos en su memoria privada y hace \cod{sem_post} al semáforo de
+petición. El hilo que lo atiende está esperando ese semáforo con \cod{sem_timedwait}: cada
+segundo despierta para revisar si el cliente sigue vivo. Al llegar la petición, revisa los
+permisos del rol de la sesión, toma el candado de lectura y escritura (de lectura para
+consultas, que pueden ejecutarse al mismo tiempo, y de escritura para cambios), ejecuta la
+operación sobre los archivos, escribe la respuesta en la misma memoria y en la bitácora,
+suelta el candado y hace \cod{sem_post} al semáforo de respuesta. El cliente espera la
+respuesta un máximo de 15 segundos; si no llega, informa que se perdió la conexión.
+
+\subsubsection{Registro y activación de una cuenta}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=6mm and 8mm]
+  \node[proceso, text width=2.8cm] (a) {Paso 1: tipo y boleta};
+  \node[caja, text width=2.8cm, right=of a] (b) {Servidor: formato y que no tenga cuenta};
+  \node[proceso, text width=2.8cm, right=of b] (c) {Paso 2: datos personales};
+  \node[proceso, text width=2.8cm, right=of c] (d) {Paso 3: contraseña segura};
+  \node[memoria, text width=3.4cm, below=12mm of d] (e) {Cuenta \textbf{pendiente} y token (ej.\ \cod{6BHA-5CH3})};
+  \node[caja, text width=3.4cm, left=of e] (f) {La persona lleva el token y su credencial al administrador};
+  \node[hilo, text width=3.4cm, left=of f] (g) {Administrador revisa los datos con el token};
+  \node[caja, text width=2.6cm, below left=10mm and -14mm of g, fill=green!10] (h) {Activar};
+  \node[caja, text width=2.6cm, below right=10mm and -14mm of g, fill=red!10] (i) {Rechazar};
+  \draw[flecha] (a) -- (b); \draw[flecha] (b) -- (c); \draw[flecha] (c) -- (d);
+  \draw[flecha] (d) -- (e); \draw[flecha] (e) -- (f); \draw[flecha] (f) -- (g);
+  \draw[flecha] (g) -- (h); \draw[flecha] (g) -- (i);
+\end{tikzpicture}
+\caption{Flujo de registro de una cuenta y su validación por el administrador}\label{fig:registro}
+\end{figure}
+
+La Figura~\ref{fig:registro} muestra el registro de una cuenta. La persona escribe sus datos
+en tres pasos; el servidor valida cada campo y crea la cuenta en estado \emph{pendiente} con
+un token aleatorio. La persona no puede iniciar sesión hasta que el administrador busca su
+token, compara los datos con su credencial y activa la cuenta, o la rechaza (borrando solo
+la cuenta o también los datos). Si la boleta ya estaba registrada por el administrador pero
+no tenía cuenta, en el paso 1 se detecta y solo se pide la contraseña.
+
+\subsubsection{Navegación entre pantallas}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=5mm and 6mm, every node/.style={font=\footnotesize}]
+  \node[proceso] (bien) {Bienvenida};
+  \node[caja, below left=8mm and 22mm of bien] (login) {Iniciar sesión};
+  \node[caja, below=8mm of bien] (crear) {Crear cuenta (3 pasos)};
+  \node[caja, below right=8mm and 22mm of bien] (salir) {Salir};
+  \node[hilo, below left=10mm and -4mm of login, text width=3.4cm, align=left] (adm)
+     {\textbf{Panel de \mbox{ADMINISTRADOR}}\\1) Propietarios\\2) Vehículos\\3) Control de acceso\\4) Gestión de cuentas\\5) Mi perfil\\6) Cerrar sesión};
+  \node[hilo, right=8mm of adm, text width=3cm, align=left] (usr)
+     {\textbf{Panel de USUARIO}\\1) Mis vehículos\\2) Mi perfil\\3) Cerrar sesión};
+  \node[caja, right=8mm of usr, text width=4.6cm, align=left] (acc)
+     {\textbf{Control de acceso}\\Registrar entrada / salida\\Vehículos dentro ahora\\Ver historial};
+  \draw[flecha] (bien) -- (login); \draw[flecha] (bien) -- (crear); \draw[flecha] (bien) -- (salir);
+  \draw[flecha] (login) -- node[left, nota]{admin} (adm);
+  \draw[flecha] (login) -- node[right, nota]{usuario} (usr);
+  \draw[flecha] (adm.south) -- ++(0,-4mm) -| (acc.south);
+\end{tikzpicture}
+\caption{Mapa de navegación del cliente}\label{fig:navegacion}
+\end{figure}
+
+Todas las pantallas se recorren igual (Figura~\ref{fig:navegacion}): las flechas mueven la
+selección, ENTER elige, los números son acceso rápido y ESC regresa a la pantalla anterior.
+El pie de cada pantalla recuerda las teclas disponibles.
+
+\subsection{Programas que se utilizan en el sistema}
+
+\begin{table}[H]\centering
+\caption{Archivos de código del sistema}\label{tab:programas}
+\small
+\begin{tabularx}{\textwidth}{>{\ttfamily}lrX}
+\toprule
+\textrm{\textbf{Archivo}} & \textbf{Líneas} & \textbf{Función} \\
+\midrule
+servidor.c & 1614 & Programa servidor: hilos, permisos, operaciones y bitácora \\
+cliente.c & 1903 & Programa cliente: pantallas \emph{ncurses} y peticiones \\
+memoria.h / .c & 193 / 455 & Memoria compartida y semáforos (lado servidor y lado cliente) \\
+archivos.h / .c & 65 / 698 & Lectura y escritura de los archivos de texto \\
+comun.h / .c & 148 / 652 & Estructuras de datos y validación de campos (cliente y servidor) \\
+Makefile & 25 & Compilación con \cod{make} \\
+pruebas/prueba\_servidor.c & 198 & Prueba automática del servidor (85 casos) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{servidor}: se ejecuta primero. Crea el área de control, convierte datos de
+        versiones anteriores si los hay, crea la cuenta \cod{admin} si no existe ninguna y
+        espera clientes. Muestra en su terminal cada conexión, desconexión y operación.
+  \item \textbf{cliente}: se ejecuta en otra terminal, una vez por cada persona. Si el
+        servidor no está activo, lo indica y termina.
+  \item \textbf{prueba\_servidor}: se conecta como un cliente sin pantalla y revisa que cada
+        operación responda lo esperado (se ejecuta con datos vacíos, en otra carpeta).
+\end{itemize}
+
+Las operaciones que puede pedir un cliente se identifican con un número
+(Tabla~\ref{tab:operaciones}); el servidor revisa en cada una si el rol de la sesión tiene
+permiso.
+
+\begin{longtable}{>{\ttfamily}l c >{\raggedright\arraybackslash}p{7.2cm}}
+\caption{Operaciones que atiende el servidor y quién puede pedirlas}\label{tab:operaciones}\\
+\toprule
+\textrm{\textbf{Operación}} & \textbf{Código} & \textbf{Quién y para qué} \\
+\midrule\endfirsthead
+\toprule
+\textrm{\textbf{Operación}} & \textbf{Código} & \textbf{Quién y para qué} \\
+\midrule\endhead
+INICIAR\_SESION & 8 & Cualquiera: entrar con boleta (o usuario admin) y contraseña \\
+CERRAR\_SESION & 9 & Cualquiera con sesión \\
+VALIDAR\_PROPIETARIO & 14 & Sin sesión: paso 1 de \emph{Crear cuenta} (boleta libre) \\
+CREAR\_USUARIO & 10 & Sin sesión: registrar datos y cuenta pendiente \\
+LISTA\_PROPIETARIOS & 2 & Admin: todos; usuario: solo sus datos \\
+LISTA\_VEHICULOS & 5 & Admin: todos; usuario: solo los suyos \\
+ACTUALIZAR\_MI\_PERFIL & 15 & Usuario o admin: cambiar su contraseña \\
+ACTUALIZAR\_DATOS\_PERFIL & 19 & Usuario: modificar sus datos personales \\
+BUSCAR\_PROPIETARIO & 3 & Admin \\
+MODIFICAR\_PROPIETARIO & 6 & Admin \\
+ELIMINAR\_PROPIETARIO & 22 & Admin: borra al propietario, su cuenta y sus vehículos \\
+ALTA\_VEHICULO & 4 & Admin \\
+MODIFICAR\_VEHICULO & 7 & Admin \\
+REGISTRAR\_MOVIMIENTO & 12 & Admin: entrada o salida \\
+LISTA\_MOVIMIENTOS & 13 & Admin: historial (los 200 más recientes, con filtro) \\
+LISTA\_DENTRO & 23 & Admin: vehículos que siguen dentro \\
+LISTA\_USUARIOS & 11 & Admin \\
+MODIFICAR\_USUARIO & 16 & Admin \\
+ELIMINAR\_USUARIO & 17 & Admin \\
+CONSULTAR\_TOKEN & 20 & Admin: ver los datos de una cuenta pendiente \\
+VALIDAR\_CUENTA & 21 & Admin: activar o rechazar la cuenta \\
+DESCONECTAR\_CLIENTE & 18 & Cliente al salir \\
+\bottomrule
+\end{longtable}
+
+\subsection{Códigos explicados}
+
+\subsubsection{Espera con límite de tiempo}
+Todas las esperas del sistema usan esta función. Si el otro proceso se cae, la espera
+termina sola en lugar de bloquear el programa para siempre.
+
+\begin{lstlisting}[style=codigo, caption={Espera de un semáforo con límite de tiempo (memoria.c)}, label={cod:esperar}]
+int esperar_semaforo(sem_t *semaforo, int timeout_ms)
+{
+    if (semaforo == NULL) return -1;
+    struct timespec limite;
+    if (clock_gettime(CLOCK_REALTIME, &limite) == -1) return -1;
+    limite.tv_sec += timeout_ms / 1000;
+    limite.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (limite.tv_nsec >= 1000000000L) {
+        limite.tv_sec++;
+        limite.tv_nsec -= 1000000000L;
+    }
+    /* Se reintenta SOLO si una señal interrumpió la espera. El límite es una
+     * hora fija, así que los reintentos también terminan en ese momento. */
+    int resultado;
+    do {
+        resultado = sem_timedwait(semaforo, &limite);
+    } while (resultado == -1 && errno == EINTR);
+
+    if (resultado == 0) return 1;
+    return errno == ETIMEDOUT ? 0 : -1;
+}
+\end{lstlisting}
+
+\subsubsection{Conexión del cliente}
+El cliente abre el área de control, crea su canal propio, se anota en un lugar libre y avisa
+al servidor con \cod{sem_post}. Si los 16 lugares están ocupados, \cod{errno} queda en
+\cod{ENOSPC} y el cliente lo informa.
+
+\begin{lstlisting}[style=codigo, caption={Conexión del cliente con el servidor (memoria.c)}, label={cod:conectar}]
+int cliente_conectar(void)
+{
+    if (abrir_area_control() != 0) return -1;
+    if (crear_canal_propio() != 0) {
+        cerrar_area_control();
+        return -1;
+    }
+    if (sem_init(&turno_local, 0, 1) == -1) {
+        cliente_desconectar();
+        return -1;
+    }
+    turno_inicializado = 1;
+    sem_turno = &turno_local;
+
+    if (anotarse_en_slot_libre() != 0) {
+        int error = errno;
+        cliente_desconectar();
+        errno = error;
+        return -1;
+    }
+    sem_post(aviso_nuevo_cliente);      /* "Servidor: ya me anoté" */
+    return 0;
+}
+\end{lstlisting}
+
+\subsubsection{Un hilo por cliente}
+El hilo principal crea un hilo por cada cliente anotado. Cada hilo apunta la variable
+\cod{memoria} (local de cada hilo) a la memoria de su cliente y atiende sus peticiones
+mientras el cliente siga vivo. Las consultas toman el candado en modo lectura (pueden
+ejecutarse al mismo tiempo) y los cambios en modo escritura (uno a la vez); así, dos
+administradores que registran la entrada del mismo vehículo al mismo instante nunca generan
+dos entradas.
+
+\begin{lstlisting}[style=codigo, caption={Función de cada hilo del servidor (servidor.c)}, label={cod:hilo}]
+static void *atender_cliente(void *argumento)
+{
+    ConexionCliente *conexion = argumento;
+    memoria = conexion->memoria_cliente;   /* "memoria" es _Thread_local */
+    limpiar_sesion();
+    mi_lugar = conexion->indice_slot;
+    publicar_mi_sesion();
+
+    while (corriendo && proceso_activo(conexion->pid_cliente)) {
+        int llegada = esperar_semaforo(conexion->semaforo_peticion, ESPERA_PETICION_MS);
+        if (llegada == 0) continue;    /* No hubo pedido: volver a revisar */
+        if (llegada < 0) break;
+
+        int operacion = memoria->operacion;
+        if (operacion == DESCONECTAR_CLIENTE) {
+            responder(1, "Conexión cerrada");
+            sem_post(conexion->semaforo_respuesta);
+            break;
+        }
+        if (operacion_solo_lectura(operacion)) pthread_rwlock_rdlock(&rwlock_datos);
+        else                                   pthread_rwlock_wrlock(&rwlock_datos);
+        ejecutar_operacion(conexion->pid_cliente);
+        pthread_rwlock_unlock(&rwlock_datos);
+        sem_post(conexion->semaforo_respuesta);
+    }
+
+    printf("Cliente desconectado (PID %ld).\n", (long)conexion->pid_cliente);
+    fflush(stdout);
+    pthread_mutex_lock(&mutex_sesiones);
+    memset(&sesiones_abiertas[mi_lugar], 0, sizeof(sesiones_abiertas[mi_lugar]));
+    pthread_mutex_unlock(&mutex_sesiones);
+    memoria = NULL;
+    servidor_liberar_cliente(conexion);
+    free(conexion);
+    restar_trabajador();
+    return NULL;
+}
+\end{lstlisting}
+
+\subsubsection{Contraseñas protegidas}
+La contraseña nunca se guarda: se guarda su \emph{hash} SHA-512 con una sal aleatoria de 16
+caracteres y 200\,000 rondas. Se usa \cod{crypt_r}, la versión de \cod{crypt} segura para
+varios hilos.
+
+\begin{lstlisting}[style=codigo, caption={Generación del hash de una contraseña (servidor.c)}, label={cod:hash}]
+static int generar_hash_clave(const char *clave, char salida[TAM_HASH])
+{
+    static const char alfabeto[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    unsigned char aleatorio[16];
+    if (llenar_aleatorio(aleatorio, sizeof(aleatorio)) != 0) return -1;
+    char sal[17];
+    for (size_t i = 0; i < 16; i++) sal[i] = alfabeto[aleatorio[i] & 63U];
+    sal[16] = '\0';
+
+    char configuracion[64];
+    if (snprintf(configuracion, sizeof(configuracion), "$6$rounds=200000$%s$", sal) >= (int)sizeof(configuracion))
+        return -1;
+    struct crypt_data datos;
+    memset(&datos, 0, sizeof(datos));
+    char *resultado = crypt_r(clave, configuracion, &datos);   /* crypt_r es segura con hilos */
+    int correcto = resultado && resultado[0] != '*' && strlen(resultado) < TAM_HASH;
+    if (correcto) snprintf(salida, TAM_HASH, "%s", resultado);
+    memset(&datos, 0, sizeof(datos));
+    memset(aleatorio, 0, sizeof(aleatorio));
+    return correcto ? 0 : -1;
+}
+\end{lstlisting}
+
+\subsubsection{Cierre ordenado del servidor}
+Los manejadores de señal solo cambian una bandera y avisan a los clientes; el hilo principal
+sale de su ciclo, espera a que terminen los hilos y borra la memoria compartida y los
+semáforos. Se atienden Ctrl+C, \cod{kill} y el cierre de la ventana de la terminal.
+
+\begin{lstlisting}[style=codigo, caption={Señales que detienen el servidor (servidor.c)}, label={cod:senales}]
+    signal(SIGINT, detener);    /* Ctrl+C */
+    signal(SIGTERM, detener);   /* kill */
+    signal(SIGHUP, detener);    /* Se cerró la ventana de la terminal */
+    signal(SIGPIPE, SIG_IGN);   /* Si la salida ya no existe, printf falla sin matar al servidor
+                                 * y así alcanza a borrar la memoria compartida */
+    ...
+static void detener(int senal)
+{
+    (void)senal;
+    corriendo = 0;
+    servidor_avisar_cierre();
+}
+\end{lstlisting}
+
+\subsubsection{Validación de campos}
+Las validaciones están en \cod{comun.c} para que el cliente y el servidor revisen
+exactamente lo mismo: el cliente avisa sin esperar al servidor, y el servidor vuelve a
+revisar porque nunca confía en lo que recibe. Cada validación junta todos los errores en una
+lista con el campo y el motivo. La Tabla~\ref{tab:validaciones} resume las reglas.
+
+\begin{table}[H]\centering
+\caption{Validación de los campos que escribe el usuario}\label{tab:validaciones}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.6cm}X}
+\toprule
+\textbf{Campo} & \textbf{Regla} \\
+\midrule
+Boleta (alumno, docente, egresado) & 10 dígitos, empieza con 20 y el año de ingreso (4 primeros
+  dígitos) no puede ser futuro \\
+Identificador (otros tipos) & 3 o más letras o números \\
+Nombre y apellidos & Obligatorios; letras (con acentos y ñ), espacios, guion y apóstrofo \\
+Teléfono & Opcional; exactamente 10 dígitos \\
+Correo electrónico & Opcional; \cod{usuario@dominio.ext}, sin espacios, dominio con punto y
+  etiquetas válidas \\
+Contraseña & 8 o más caracteres, con mayúscula, minúscula, número y símbolo; se escribe dos
+  veces \\
+Placa & 5 a 10 letras, números o guiones; obligatoria para automóvil, camioneta, motocicleta
+  y camión (las bicicletas y scooters reciben un folio \cod{IPN-0000}) \\
+Año del vehículo & Opcional; número entre 1900 y el año siguiente al actual \\
+Token & 8 caracteres de un alfabeto sin 0, O, 1, I ni L (para no confundirlos) \\
+Todos los textos & Sin el carácter \cod{|} ni saltos de línea en los campos de una línea \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Archivos que se utilizan como bases de datos}
+
+El servidor guarda la información en archivos de texto dentro de la carpeta desde donde se
+ejecuta. Cada archivo tiene un registro por línea, con los campos separados por \cod{|}, y una
+primera línea que empieza con \texttt{\#} y dice qué es cada columna. Si un texto contiene
+\texttt{|}, \texttt{\textbackslash} o un salto de línea, se guarda como \texttt{\textbackslash|},
+\texttt{\textbackslash\textbackslash} o \texttt{\textbackslash n}. Los archivos se crean con
+permisos solo para el usuario que ejecuta el servidor (\cod{0600}) y, cuando se modifica un
+registro, el archivo completo se reescribe en un temporal y se reemplaza con \cod{rename}.
+
+\begin{table}[H]\centering
+\caption{Archivos de datos del servidor}\label{tab:archivos}
+\small
+\begin{tabularx}{\textwidth}{>{\ttfamily}l X}
+\toprule
+\textrm{\textbf{Archivo}} & \textbf{Campos y contenido} \\
+\midrule
+propietarios.txt & id, tipo, identificador (boleta / No. de empleado / INE), nombre,
+  apellidos, teléfono, correo, escuela. Máximo 200. \\
+vehiculos.txt & id, tipo, placa, marca, modelo, año, color, id del propietario. Máximo 200. \\
+usuarios.txt & nombre de la cuenta, rol, id del propietario, estado (activa o pendiente),
+  token, \emph{hash} de la contraseña. Máximo 200. \\
+movimientos.txt & id, id del vehículo, tipo (entrada o salida), placa, usuario que registró,
+  fecha y hora. Sin límite. \\
+control\_vehicular.log & Bitácora: fecha, nivel (INFO o WARN), PID del cliente, usuario,
+  operación y resultado. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{lstlisting}[style=consola, caption={Ejemplo del contenido de los archivos de datos}, label={cod:datos}]
+propietarios.txt
+# id|tipo|identificador|nombre|apellidos|telefono|correo|escuela
+1|0|2023630145|Mariana|Hernández Ruiz|5512345678|mariana.hr@alumno.ipn.mx|ESCOM
+
+vehiculos.txt
+# id|tipo|placa|marca|modelo|anio|color|id_propietario
+1|0|MXA-2345|Nissan|Versa|2019|Gris|1
+
+usuarios.txt
+# nombre|rol|id_propietario|estado|token|clave_hash
+2023630145|1|1|0||$6$rounds=200000$WTvitZhpVthSqQub$.9jt4yaFddTe/ulqTWeNqWvPQq...
+
+movimientos.txt
+# id|id_vehiculo|tipo|placa|usuario|fecha
+1|1|1|MXA-2345|admin|2026-12-07 14:21:52
+\end{lstlisting}
+
+\subsection{Compilación}
+
+El sistema se compila con \cod{make}. La Figura~\ref{fig:compilacion} muestra la compilación
+desde cero: no hay errores ni advertencias, y como se usa \cod{-Werror}, cualquier
+advertencia habría detenido la compilación.
+
+\consola{compilacion}{Compilación del sistema con make, sin errores ni advertencias}{fig:compilacion}
+
+\subsection{Funcionamiento del sistema con capturas de pantalla}
+
+Las siguientes capturas de pantalla se tomaron durante una ejecución completa del sistema
+con los datos de prueba, en una terminal de 80$\times$24.
+
+\subsubsection{Servidor no activo}
+\consola{sin_servidor}{El cliente avisa si el servidor no está activo}{fig:sin-servidor}
+
+\subsubsection{Bienvenida y registro de una cuenta}
+\pantalla{bienvenida}{Pantalla de bienvenida}{fig:bienvenida}
+\pantalla{crear_errores}{Registro: el sistema indica cada campo con error y el motivo}{fig:crear-errores}
+\pantalla{crear_paso2}{Registro, paso 2: datos personales corregidos}{fig:crear-paso2}
+\pantalla{crear_clave_debil}{Registro, paso 3: contraseña que no cumple los requisitos}{fig:clave-debil}
+\pantalla{crear_token}{Cuenta registrada en espera de validación, con su token}{fig:token}
+
+\subsubsection{Inicio de sesión}
+\pantalla{login_error}{Inicio de sesión fallido: no revela si la cuenta existe, pero indica qué revisar}{fig:login-error}
+
+\subsubsection{Panel del administrador}
+\pantalla{panel_admin}{Panel principal del administrador}{fig:panel-admin}
+\pantalla{propietarios}{Propietarios registrados}{fig:propietarios}
+\pantalla{vehiculos}{Vehículos registrados con su dueño}{fig:vehiculos}
+
+\subsubsection{Control de acceso}
+\pantalla{menu_acceso}{Menú de control de acceso}{fig:menu-acceso}
+\pantalla{entrada_ok}{Registro de la entrada de un vehículo}{fig:entrada}
+\pantalla{entrada_doble}{Una segunda entrada del mismo vehículo se rechaza con el motivo}{fig:entrada-doble}
+\pantalla{dentro_ahora}{Vehículos que están dentro del plantel}{fig:dentro}
+\pantalla{historial}{Historial de entradas y salidas}{fig:historial}
+\pantalla{historial_placa}{Historial filtrado por placa}{fig:historial-placa}
+
+\subsubsection{Gestión de cuentas}
+\pantalla{validar_token}{El administrador revisa los datos de una cuenta con su token}{fig:validar}
+\pantalla{ver_cuentas}{Cuentas registradas con su propietario}{fig:cuentas}
+\pantalla{confirmar_salir}{Confirmación antes de cerrar sesión}{fig:confirmar}
+
+\subsubsection{Panel del usuario}
+\pantalla{panel_usuario}{Panel principal del usuario}{fig:panel-usuario}
+\pantalla{mis_vehiculos}{El usuario solo ve sus propios vehículos}{fig:mis-vehiculos}
+\pantalla{mi_perfil}{Perfil del usuario}{fig:perfil}
+\pantalla{mi_perfil_modificar}{Modificación de los datos personales}{fig:perfil-modificar}
+
+\subsubsection{Pérdida de conexión y tamaño de la ventana}
+\pantalla{conexion_perdida}{Aviso cuando el servidor deja de funcionar}{fig:conexion-perdida}
+\pantalla{ventana_chica}{Aviso cuando la terminal mide menos de 80x24}{fig:ventana}
+
+\subsubsection{Bitácora del servidor}
+La Figura~\ref{fig:bitacora} muestra la terminal del servidor durante la ejecución anterior:
+cada conexión, cada operación (con el PID del cliente, el usuario y el resultado) y el cierre
+ordenado con Ctrl+C.
+
+\consola{servidor_log}{Acciones registradas en la terminal del servidor}{fig:bitacora}
+
+\subsubsection{Prueba automática}
+\consola{prueba_automatica}{Final de la prueba automática del servidor (85 casos, 0 fallos)}{fig:prueba}
+
+\subsection{Puntos a evaluar del lado del cliente}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.2cm}>{\raggedright\arraybackslash}p{7.6cm}l}
+\caption{Cumplimiento de los puntos a evaluar del cliente}\label{tab:eval-cliente}\\
+\toprule
+\textbf{Punto} & \textbf{Cómo se cumple} & \textbf{Figura} \\
+\midrule\endfirsthead
+\toprule
+\textbf{Punto} & \textbf{Cómo se cumple} & \textbf{Figura} \\
+\midrule\endhead
+Mensaje si el servidor no está activo & Al abrir el cliente se revisa el área de control y el
+  PID del servidor & \ref{fig:sin-servidor} \\
+Conexión mediante semáforos & Semáforos POSIX con nombre de petición y respuesta, más los del
+  área de control & \ref{fig:conexion} \\
+Interfaz con \emph{ncurses} & Menús, formularios y tablas que se adaptan al tamaño de la
+  terminal & \ref{fig:bienvenida} \\
+Inicio de sesión seguro y cifrado & Contraseñas con \emph{hash} SHA-512, sal y 200\,000
+  rondas; mensaje que no revela si la cuenta existe & \ref{fig:login-error} \\
+Registro con validación de campos & Tres pasos; correo, contraseña, teléfono, boleta y año
+  validados; lista de todos los errores & \ref{fig:crear-errores} \\
+Panel principal & Panel de USUARIO & \ref{fig:panel-usuario} \\
+Ver artículos (vehículos) & \emph{Mis vehículos}: solo los del usuario & \ref{fig:mis-vehiculos} \\
+Carrito y compra (movimientos) & Las entradas y salidas las registra el administrador en la
+  caseta & \ref{fig:entrada} \\
+Ver y modificar el perfil & \emph{Mi perfil}: ver datos, modificarlos y cambiar contraseña &
+  \ref{fig:perfil-modificar} \\
+Secuencias de navegación & Flechas, ENTER, números y ESC en todas las pantallas &
+  \ref{fig:navegacion} \\
+Aviso de conexión perdida & Se revisa cada medio segundo y al esperar cada respuesta &
+  \ref{fig:conexion-perdida} \\
+\bottomrule
+\end{longtable}
+
+\subsection{Puntos a evaluar del lado del servidor}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.2cm}>{\raggedright\arraybackslash}p{7.6cm}l}
+\caption{Cumplimiento de los puntos a evaluar del servidor}\label{tab:eval-servidor}\\
+\toprule
+\textbf{Punto} & \textbf{Cómo se cumple} & \textbf{Figura} \\
+\midrule\endfirsthead
+\toprule
+\textbf{Punto} & \textbf{Cómo se cumple} & \textbf{Figura} \\
+\midrule\endhead
+Mostrar todas las acciones (log) & Cada operación se imprime en la terminal y se guarda en
+  \cod{control_vehicular.log} & \ref{fig:bitacora} \\
+Conexiones con semáforos e hilos & Semáforo \emph{nuevo cliente} y un hilo por cliente
+  (hasta 16) & \ref{fig:arquitectura} \\
+Memoria compartida privada por cliente & Cada cliente crea su memoria; solo él y su hilo la
+  usan & \ref{fig:peticion} \\
+Archivos gestionados por el servidor & El cliente nunca abre archivos de datos; todo pasa
+  por el servidor & \ref{tab:archivos} \\
+\bottomrule
+\end{longtable}
+
+\subsection{Puntos a evaluar del lado del administrador}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.2cm}>{\raggedright\arraybackslash}p{7.6cm}l}
+\caption{Cumplimiento de los puntos a evaluar del administrador}\label{tab:eval-admin}\\
+\toprule
+\textbf{Punto} & \textbf{Cómo se cumple} & \textbf{Figura} \\
+\midrule\endfirsthead
+\toprule
+\textbf{Punto} & \textbf{Cómo se cumple} & \textbf{Figura} \\
+\midrule\endhead
+Mensaje si el servidor no está activo & Mismo programa cliente & \ref{fig:sin-servidor} \\
+Conexión mediante semáforos & Mismo mecanismo que el cliente & \ref{fig:conexion} \\
+Interfaz con \emph{ncurses} & Mismas pantallas, con el panel de administración &
+  \ref{fig:panel-admin} \\
+Inicio de sesión con usuario definido & La cuenta \cod{admin} se crea al iniciar el servidor
+  por primera vez, con su contraseña protegida con SHA-512 & \ref{fig:panel-admin} \\
+Panel de administración & Propietarios, Vehículos, Control de acceso, Gestión de cuentas y
+  Mi perfil & \ref{fig:panel-admin} \\
+Administrar usuarios & Validar cuentas con token, ver, modificar y eliminar cuentas &
+  \ref{fig:validar} \\
+Administrar artículos (vehículos) & Ver, modificar y eliminar propietarios; registrar, ver y
+  modificar vehículos & \ref{fig:vehiculos} \\
+Reportes (ventas $\rightarrow$ movimientos) & Historial con filtro por placa y vehículos
+  dentro del plantel. \pendiente{Reporte por día, semana y mes: pendiente} &
+  \ref{fig:historial} \\
+\bottomrule
+\end{longtable}
+
+% ========================== 8. CONCLUSIONES ==========================
+\clearpage
+\section{Conclusiones}
+
+% Una cuartilla por integrante, con los hallazgos de cada fase:
+% Fase 1 planteamiento, Fase 2 marco teórico, Fase 3 prototipo inicial, Fase 4 prototipo final.
+\newcommand{\fase}[1]{\textbf{Fase #1.}~}
+
+% ------------------------------------------------------------------
+\subsection{Conclusiones de \integranteA}
+
+\fase{1}Al plantear el proyecto descubrí que un problema cotidiano, como saber qué
+vehículos están dentro del plantel, se convierte en un problema de sistemas operativos en
+cuanto varias casetas trabajan al mismo tiempo. La restricción de no usar sockets ni bases
+de datos, que al principio parecía un obstáculo, se volvió el centro del proyecto: compartir
+información entre procesos solo con los mecanismos del sistema operativo. También aprendí a
+redactar objetivos comprobables en lugar de metas vagas como ``hacer un sistema seguro''.
+
+\fase{2}En el marco teórico comprendí que los procesos no comparten memoria y los hilos sí;
+por eso el cliente y el servidor necesitan memoria compartida y los hilos del servidor
+necesitan candados. Descubrí que un semáforo puede funcionar como candado o como señal
+entre procesos, y que el candado de lectura y escritura permite que varias consultas se
+atiendan al mismo tiempo sin bloquearse.
+
+\fase{3}En el prototipo inicial comprobé que los errores de concurrencia no siempre se
+manifiestan: una versión podía funcionar diez veces y fallar a la undécima. Aprendí a
+proteger las secciones críticas aunque las pruebas pasen, a poner límite de tiempo a las
+esperas con \cod{sem_timedwait} y a eliminar con \cod{shm_unlink} y \cod{sem_unlink} los
+recursos que el sistema conserva después de terminar el programa.
+
+\fase{4}En el prototipo final aprendí que un sistema concurrente está terminado cuando
+sigue funcionando con varios clientes y cuando algo falla. Con varios clientes registrando
+al mismo vehículo, el candado de escritura aceptó solo una operación; y si un cliente se
+cierra de golpe, el servidor lo detecta y libera su lugar. Me quedo con la idea de diseñar
+pensando primero en qué puede salir mal y solo después en el caso ideal.
+
+% ------------------------------------------------------------------
+\clearpage
+\subsection{Conclusiones de \integranteB}
+
+\fase{1}En la primera fase descubrí que entender a quién va dirigido el sistema cambia su
+diseño. Separar desde el inicio al administrador de los usuarios definió qué pantallas
+necesitaba cada uno y qué operaciones debía negar el servidor. También notamos que no todos
+tienen boleta: los trabajadores usan su número de empleado y los visitantes su INE, y
+reconocerlo evitó excluir a parte de las personas que entran al plantel.
+
+\fase{2}En el marco teórico aprendí que \emph{ncurses} permite construir interfaces de texto
+claras y rápidas, con colores y lectura de teclas especiales. Mi hallazgo principal fue que
+una contraseña nunca debe guardarse tal cual: se protege con SHA-512 y una ``sal''
+aleatoria para que no se pueda recuperar aunque alguien lea el archivo. También entendí que
+los datos se validan en el cliente, para responder de inmediato, y en el servidor, porque
+no puede confiar en lo que recibe.
+
+\fase{3}Al usar el prototipo inicial descubrí que una interfaz clara en papel puede ser
+confusa en la práctica. Los mensajes de error genéricos obligaban a adivinar qué campo
+estaba mal, y una sola tecla bastaba para borrar un registro. Estas experiencias nos
+llevaron a señalar cada error con su motivo y a pedir confirmación antes de eliminar.
+
+\fase{4}En el prototipo final comprobé que la validación es una forma de comunicarse con el
+usuario. El registro en tres pasos indica exactamente qué campo está mal y por qué. También
+aprendí que seguridad y claridad a veces se contraponen: en el inicio de sesión no se
+puede decir si falló el usuario o la contraseña, así que mostramos un mensaje común con
+pistas útiles. El flujo de activación con token combina la comodidad del registro propio
+con el control que necesita la institución.
+
+% ------------------------------------------------------------------
+\clearpage
+\subsection{Conclusiones de \integranteC}
+
+\fase{1}En la primera fase entendí que la arquitectura cliente-servidor encaja de forma
+natural con el control vehicular: un servidor concentra la información y varias casetas se
+conectan como clientes. Relacionar cada objetivo con una herramienta del sistema operativo,
+como hilos para atender a varios clientes o archivos para conservar la información, le dio
+al proyecto un hilo conductor claro.
+
+\fase{2}En el marco teórico profundicé en la memoria compartida de POSIX. Una vez creada
+con \cod{shm_open}, dimensionada con \cod{ftruncate} y proyectada con \cod{mmap}, lo que
+un proceso escribe lo ve el otro de inmediato. Aprendí que los semáforos con nombre permiten que procesos distintos se
+encuentren usando solo un texto, y que el sistema operativo no impide que dos hilos
+escriban a la vez en un archivo: esa protección le corresponde al programa.
+
+\fase{3}Al construir el prototipo inicial descubrí lo importante que es definir bien la
+estructura que comparten el cliente y el servidor, pues cualquier cambio obliga a
+recompilar ambos. También comprobé que concentrar todo el manejo de archivos en el servidor
+simplifica la sincronización, y que la bitácora en la terminal, que empezó como herramienta
+de depuración, terminó siendo un requisito cumplido.
+
+\fase{4}En el prototipo final cambiamos los archivos binarios por archivos de texto
+legibles, y el servidor convierte solo los datos de versiones anteriores. Aprendí a recorrer
+archivos sin cargarlos completos: el historial crece sin límite y se muestran los 200
+movimientos más recientes con un arreglo circular. También encontramos búferes estáticos
+que podían mezclar consultas simultáneas. Las 85 pruebas automáticas me enseñaron que un
+servidor confiable se construye con un diseño claro y pruebas constantes.
+
+% ------------------------------------------------------------------
+\clearpage
+\subsection{Conclusiones de \integranteD}
+
+\fase{1}En la primera fase aprendí que un proyecto de sistemas operativos debe plantearse a
+partir de lo que puede fallar: qué pasa si el servidor no está encendido, si un cliente se
+cierra de repente o si dos casetas registran lo mismo. Incluir estas situaciones desde el
+inicio hizo que los objetivos fueran más realistas y nos preparó para la etapa de pruebas.
+
+\fase{2}En el marco teórico estudié las señales de UNIX. Descubrí que un proceso puede
+terminar por Ctrl+C (\cod{SIGINT}), por petición de otro programa (\cod{SIGTERM}) o al cerrar
+la terminal (\cod{SIGHUP}), y que si no las atiende deja los recursos compartidos sin
+liberar. También aprendí que \cod{kill} con la señal cero indica si un proceso sigue vivo,
+la base para detectar clientes que se cerraron sin avisar.
+
+\fase{3}Con el prototipo inicial comprobé que un programa que funciona en condiciones
+ideales todavía está lejos de terminarse. Probar casos poco comunes, como iniciar el cliente
+sin servidor, reveló comportamientos no previstos. También identificamos que el límite de
+200 movimientos se alcanzaría en un solo día en un plantel con mucho tráfico.
+
+\fase{4}En el prototipo final aprendí que la robustez se construye probando situaciones
+difíciles a propósito: varios clientes a la vez, cierres con \cod{kill -9}, apagar el
+servidor con clientes conectados y cambiar el tamaño de la ventana. El servidor libera el
+lugar de un cliente caído en unos dos segundos y el cliente avisa si pierde la conexión.
+Este proyecto me mostró que los problemas más graves aparecen en los casos límite, y que
+probarlos con método convierte un prototipo en un sistema confiable.
+
+% ========================== 9. REFERENCIAS ==========================
+\clearpage
+\begin{thebibliography}{99}
+\addcontentsline{toc}{section}{Referencias}
+
+\bibitem{silberschatz} A. Silberschatz, P. B. Galvin y G. Gagne, \emph{Operating System
+Concepts}, 10.\textsuperscript{a} ed. Hoboken, NJ, EE.~UU.: Wiley, 2018.
+
+\bibitem{tanenbaum} A. S. Tanenbaum y H. Bos, \emph{Modern Operating Systems},
+4.\textsuperscript{a} ed. Boston, MA, EE.~UU.: Pearson, 2015.
+
+\bibitem{kerrisk} M. Kerrisk, \emph{The Linux Programming Interface}. San Francisco, CA,
+EE.~UU.: No Starch Press, 2010.
+
+\bibitem{stevens} W. R. Stevens y S. A. Rago, \emph{Advanced Programming in the UNIX
+Environment}, 3.\textsuperscript{a} ed. Upper Saddle River, NJ, EE.~UU.: Addison-Wesley, 2013.
+
+\bibitem{butenhof} D. R. Butenhof, \emph{Programming with POSIX Threads}. Reading, MA,
+EE.~UU.: Addison-Wesley, 1997.
+
+\bibitem{c11} \emph{Information technology -- Programming languages -- C}, ISO/IEC
+9899:2011, 2011.
+
+\bibitem{man-shm} Linux man-pages project, ``shm\_overview(7) -- overview of POSIX shared
+memory,'' man7.org. [En línea]. Disponible en:
+\url{https://man7.org/linux/man-pages/man7/shm_overview.7.html}
+
+\bibitem{man-sem} Linux man-pages project, ``sem\_overview(7) -- overview of POSIX
+semaphores,'' man7.org. [En línea]. Disponible en:
+\url{https://man7.org/linux/man-pages/man7/sem_overview.7.html}
+
+\bibitem{man-kill} Linux man-pages project, ``kill(2) -- send signal to a process,''
+man7.org. [En línea]. Disponible en: \url{https://man7.org/linux/man-pages/man2/kill.2.html}
+
+\bibitem{man-crypt} Linux man-pages project, ``crypt(3) -- passphrase hashing,'' man7.org.
+[En línea]. Disponible en: \url{https://man7.org/linux/man-pages/man3/crypt.3.html}
+
+\bibitem{ncurses} T. E. Dickey, ``NCURSES -- New Curses,'' invisible-island.net. [En
+línea]. Disponible en: \url{https://invisible-island.net/ncurses/}
+
+\bibitem{make} R. M. Stallman, R. McGrath y P. D. Smith, \emph{GNU Make: A Program for
+Directing Recompilation}. Boston, MA, EE.~UU.: Free Software Foundation. [En línea].
+Disponible en: \url{https://www.gnu.org/software/make/manual/}
+
+\end{thebibliography}
+
+% ========================== 10. ANEXOS ==========================
+\clearpage
+\appendix
+\section{Anexos}
+
+\subsection{Instrucciones de compilación y ejecución}
+
+\begin{enumerate}
+  \item Instalar las herramientas (Ubuntu o WSL):\\
+        \cod{sudo apt install build-essential libncurses-dev libcrypt-dev}
+  \item Compilar en la carpeta del proyecto: \cod{make} (para borrar lo compilado:
+        \cod{make clean}).
+  \item Terminal 1: \cod{./servidor}. Terminal 2 (y las que se quieran):
+        \cod{./cliente}. La terminal del cliente debe medir al menos 80$\times$24.
+  \item La primera vez se crea la cuenta de administrador \cod{admin} con contraseña
+        \cod{admin}; se recomienda cambiarla en \emph{Mi perfil}.
+  \item Para detener el servidor: Ctrl+C en su terminal.
+  \item Prueba automática: \cod{make prueba}; en una carpeta vacía ejecutar
+        \cod{ruta/servidor} y en otra terminal \cod{ruta/pruebas/prueba_servidor}. Debe
+        terminar con \cod{FALLOS: 0}.
+\end{enumerate}
+
+\subsection{Códigos}
+
+\lstinputlisting[style=codigo, language={}, caption={Makefile}]{\raiz Makefile}
+\lstinputlisting[style=codigo, caption={comun.h}]{\raiz comun.h}
+\lstinputlisting[style=codigo, caption={comun.c}]{\raiz comun.c}
+\lstinputlisting[style=codigo, caption={memoria.h}]{\raiz memoria.h}
+\lstinputlisting[style=codigo, caption={memoria.c}]{\raiz memoria.c}
+\lstinputlisting[style=codigo, caption={archivos.h}]{\raiz archivos.h}
+\lstinputlisting[style=codigo, caption={archivos.c}]{\raiz archivos.c}
+\lstinputlisting[style=codigo, caption={servidor.c}]{\raiz servidor.c}
+\lstinputlisting[style=codigo, caption={cliente.c}]{\raiz cliente.c}
+\lstinputlisting[style=codigo, caption={pruebas/prueba\_servidor.c}]{\raiz pruebas/prueba_servidor.c}
+
+\end{document}

@@ -22,3 +22,11 @@ movimientos.txt
 
 # Cuentas de prueba (con contraseña)
 usuarios_de_prueba.txt
+
+# Archivos auxiliares de LaTeX (se regeneran al compilar el reporte)
+reporte/*.aux
+reporte/*.toc
+reporte/*.lof
+reporte/*.lot
+reporte/*.lol
+reporte/*.synctex.gz
